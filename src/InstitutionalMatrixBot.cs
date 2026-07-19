@@ -145,12 +145,12 @@ namespace cAlgo.Robots
 
                 if (position.TradeType == TradeType.Buy && Symbol.Bid >= (position.EntryPrice + initialRiskPriceDistance))
                 {
-                    ModifyPosition(position, position.EntryPrice, position.TakeProfit);
+                    ModifyPosition(position, position.EntryPrice, position.TakeProfit, ProtectionType.Absolute);
                     Print("[1R TRAIL] Stop loss moved to break-even.");
                 }
                 else if (position.TradeType == TradeType.Sell && Symbol.Ask <= (position.EntryPrice - initialRiskPriceDistance))
                 {
-                    ModifyPosition(position, position.EntryPrice, position.TakeProfit);
+                    ModifyPosition(position, position.EntryPrice, position.TakeProfit, ProtectionType.Absolute);
                     Print("[1R TRAIL] Stop loss moved to break-even.");
                 }
             }
@@ -204,7 +204,7 @@ namespace cAlgo.Robots
             double entryPrice = proximalLine;
             double stopLossPrice = distalLine - (SlBufferPips * Symbol.PipSize);
             double totalRiskPips = (entryPrice - stopLossPrice) / Symbol.PipSize;
-            double takeProfitPips = totalRiskPips * RiskRewardRatio;
+            double takeProfitPrice = entryPrice + (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
 
             double underlyingRisk = IsCommodity ? CommodityRiskPercent : RiskPercent;
             double cashRisk = Account.Equity * (underlyingRisk / 100.0);
@@ -218,8 +218,7 @@ namespace cAlgo.Robots
             box.IsFilled = true;
 
             CancelPendingOrders("DemandEntry");
-            // PlaceLimitOrder's SL/TP parameters are pip DISTANCES from entry, not absolute prices.
-            PlaceLimitOrder(TradeType.Buy, SymbolName, volumeUnits, entryPrice, "DemandEntry", totalRiskPips, takeProfitPips);
+            PlaceLimitOrder(TradeType.Buy, SymbolName, volumeUnits, entryPrice, "DemandEntry", stopLossPrice, takeProfitPrice, ProtectionType.Absolute);
         }
 
         private void ProcessSupplyZone(int firstBase, int lastBase, int moveOut, int baseCount)
@@ -270,7 +269,7 @@ namespace cAlgo.Robots
             double entryPrice = proximalLine;
             double stopLossPrice = distalLine + (SlBufferPips * Symbol.PipSize);
             double totalRiskPips = (stopLossPrice - entryPrice) / Symbol.PipSize;
-            double takeProfitPips = totalRiskPips * RiskRewardRatio;
+            double takeProfitPrice = entryPrice - (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
 
             double underlyingRisk = IsCommodity ? CommodityRiskPercent : RiskPercent;
             double cashRisk = Account.Equity * (underlyingRisk / 100.0);
@@ -284,8 +283,7 @@ namespace cAlgo.Robots
             box.IsFilled = true;
 
             CancelPendingOrders("SupplyEntry");
-            // PlaceLimitOrder's SL/TP parameters are pip DISTANCES from entry, not absolute prices.
-            PlaceLimitOrder(TradeType.Sell, SymbolName, volumeUnits, entryPrice, "SupplyEntry", totalRiskPips, takeProfitPips);
+            PlaceLimitOrder(TradeType.Sell, SymbolName, volumeUnits, entryPrice, "SupplyEntry", stopLossPrice, takeProfitPrice, ProtectionType.Absolute);
         }
 
         private bool IsBaseCandle(int index)
