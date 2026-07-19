@@ -204,7 +204,7 @@ namespace cAlgo.Robots
             double entryPrice = proximalLine;
             double stopLossPrice = distalLine - (SlBufferPips * Symbol.PipSize);
             double totalRiskPips = (entryPrice - stopLossPrice) / Symbol.PipSize;
-            double takeProfitPrice = entryPrice + (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
+            double takeProfitPips = totalRiskPips * RiskRewardRatio;
 
             double underlyingRisk = IsCommodity ? CommodityRiskPercent : RiskPercent;
             double cashRisk = Account.Equity * (underlyingRisk / 100.0);
@@ -218,7 +218,8 @@ namespace cAlgo.Robots
             box.IsFilled = true;
 
             CancelPendingOrders("DemandEntry");
-            PlaceLimitOrder(TradeType.Buy, SymbolName, volumeUnits, entryPrice, "DemandEntry", stopLossPrice, takeProfitPrice);
+            // PlaceLimitOrder's SL/TP parameters are pip DISTANCES from entry, not absolute prices.
+            PlaceLimitOrder(TradeType.Buy, SymbolName, volumeUnits, entryPrice, "DemandEntry", totalRiskPips, takeProfitPips);
         }
 
         private void ProcessSupplyZone(int firstBase, int lastBase, int moveOut, int baseCount)
@@ -269,7 +270,7 @@ namespace cAlgo.Robots
             double entryPrice = proximalLine;
             double stopLossPrice = distalLine + (SlBufferPips * Symbol.PipSize);
             double totalRiskPips = (stopLossPrice - entryPrice) / Symbol.PipSize;
-            double takeProfitPrice = entryPrice - (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
+            double takeProfitPips = totalRiskPips * RiskRewardRatio;
 
             double underlyingRisk = IsCommodity ? CommodityRiskPercent : RiskPercent;
             double cashRisk = Account.Equity * (underlyingRisk / 100.0);
@@ -283,7 +284,8 @@ namespace cAlgo.Robots
             box.IsFilled = true;
 
             CancelPendingOrders("SupplyEntry");
-            PlaceLimitOrder(TradeType.Sell, SymbolName, volumeUnits, entryPrice, "SupplyEntry", stopLossPrice, takeProfitPrice);
+            // PlaceLimitOrder's SL/TP parameters are pip DISTANCES from entry, not absolute prices.
+            PlaceLimitOrder(TradeType.Sell, SymbolName, volumeUnits, entryPrice, "SupplyEntry", totalRiskPips, takeProfitPips);
         }
 
         private bool IsBaseCandle(int index)
