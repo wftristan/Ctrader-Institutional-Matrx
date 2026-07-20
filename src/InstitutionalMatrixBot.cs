@@ -56,19 +56,10 @@ namespace cAlgo.Robots
 
             if (UseTimeFilter)
             {
-                // Both branches gate on the signal candle's own hour (not wall-clock "now"),
-                // so commodities and other symbols are evaluated on a consistent basis.
+                // StartHour/EndHour apply uniformly to every symbol so trading-window
+                // behavior is identical and comparable across all instances.
                 int candleHour = Bars.OpenTimes[moveOutIndex].Hour;
-
-                if (IsCommodity)
-                {
-                    if (candleHour < StartHour || candleHour >= EndHour) return;
-                }
-                else
-                {
-                    bool inSessionOpen = (candleHour >= 7 && candleHour <= 9) || (candleHour >= 12 && candleHour <= 15);
-                    if (!inSessionOpen) return;
-                }
+                if (candleHour < StartHour || candleHour >= EndHour) return;
             }
 
             if (IsBaseCandle(moveOutIndex)) return;
