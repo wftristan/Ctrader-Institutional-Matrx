@@ -77,6 +77,7 @@ namespace cAlgo.Robots
             int lastBaseIndex = moveOutIndex - 1;
 
             bool isBullishMoveOut = Bars.ClosePrices[moveOutIndex] > Bars.OpenPrices[moveOutIndex];
+            Print($"[CANDIDATE] {SymbolName} {(isBullishMoveOut ? "Demand" : "Supply")} moveOutTime={Bars.OpenTimes[moveOutIndex]:yyyy-MM-dd HH:mm} baseCount={baseCount}");
             if (isBullishMoveOut)
             {
                 ProcessDemandZone(firstBaseIndex, lastBaseIndex, moveOutIndex, baseCount);
@@ -150,13 +151,21 @@ namespace cAlgo.Robots
         private void ProcessDemandZone(int firstBase, int lastBase, int moveOut, int baseCount)
         {
             // Don't stack a new demand order/position on top of one already open for this symbol.
-            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "DemandEntry")) return;
+            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "DemandEntry"))
+            {
+                Print($"[REJECT] {SymbolName} Demand - position already open");
+                return;
+            }
 
             double proximalLine = baseCount == 1 ? Bars.HighPrices[lastBase] : GetMaxBodyTop(firstBase, lastBase);
             double distalLine = GetMinLow(firstBase, lastBase);
 
             double baseHeight = proximalLine - distalLine;
-            if ((Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]) < (baseHeight * 3.0)) return;
+            if ((Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]) < (baseHeight * 3.0))
+            {
+                Print($"[REJECT] {SymbolName} Demand - failed 3x validation ratio (moveOutRange={Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]:F5}, baseHeight*3={baseHeight * 3.0:F5})");
+                return;
+            }
 
             if (UseAchievementFilter)
             {
@@ -170,7 +179,11 @@ namespace cAlgo.Robots
                         localHighest = Bars.HighPrices[indexToCheck];
                 }
 
-                if (Bars.ClosePrices[moveOut] < localHighest) return;
+                if (Bars.ClosePrices[moveOut] < localHighest)
+                {
+                    Print($"[REJECT] {SymbolName} Demand - failed achievement filter (close={Bars.ClosePrices[moveOut]:F5}, localHighest={localHighest:F5})");
+                    return;
+                }
             }
 
             if (UseCurveFilter && _dailyBars.Count > 21)
@@ -189,7 +202,11 @@ namespace cAlgo.Robots
                 }
 
                 double curveMidpoint = dailyLow20 + ((dailyHigh20 - dailyLow20) * 0.50);
-                if (Bars.ClosePrices[moveOut] > curveMidpoint) return;
+                if (Bars.ClosePrices[moveOut] > curveMidpoint)
+                {
+                    Print($"[REJECT] {SymbolName} Demand - failed curve filter (close={Bars.ClosePrices[moveOut]:F5}, midpoint={curveMidpoint:F5})");
+                    return;
+                }
             }
 
             double entryPrice = proximalLine;
@@ -202,8 +219,13 @@ namespace cAlgo.Robots
 
             double volumeUnits = Symbol.NormalizeVolumeInUnits(cashRisk / (totalRiskPips * Symbol.PipValue));
 
-            if (volumeUnits > Symbol.VolumeInUnitsMax || volumeUnits < Symbol.VolumeInUnitsMin) return;
+            if (volumeUnits > Symbol.VolumeInUnitsMax || volumeUnits < Symbol.VolumeInUnitsMin)
+            {
+                Print($"[REJECT] {SymbolName} Demand - volume {volumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}]");
+                return;
+            }
 
+            Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits}");
             string zoneId = "Demand_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Green);
             box.IsFilled = true;
@@ -215,13 +237,21 @@ namespace cAlgo.Robots
         private void ProcessSupplyZone(int firstBase, int lastBase, int moveOut, int baseCount)
         {
             // Don't stack a new supply order/position on top of one already open for this symbol.
-            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "SupplyEntry")) return;
+            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "SupplyEntry"))
+            {
+                Print($"[REJECT] {SymbolName} Supply - position already open");
+                return;
+            }
 
             double proximalLine = baseCount == 1 ? Bars.LowPrices[lastBase] : GetMinBodyBottom(firstBase, lastBase);
             double distalLine = GetMaxHigh(firstBase, lastBase);
 
             double baseHeight = distalLine - proximalLine;
-            if ((Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]) < (baseHeight * 3.0)) return;
+            if ((Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]) < (baseHeight * 3.0))
+            {
+                Print($"[REJECT] {SymbolName} Supply - failed 3x validation ratio (moveOutRange={Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]:F5}, baseHeight*3={baseHeight * 3.0:F5})");
+                return;
+            }
 
             if (UseAchievementFilter)
             {
@@ -235,7 +265,11 @@ namespace cAlgo.Robots
                         localLowest = Bars.LowPrices[indexToCheck];
                 }
 
-                if (Bars.ClosePrices[moveOut] > localLowest) return;
+                if (Bars.ClosePrices[moveOut] > localLowest)
+                {
+                    Print($"[REJECT] {SymbolName} Supply - failed achievement filter (close={Bars.ClosePrices[moveOut]:F5}, localLowest={localLowest:F5})");
+                    return;
+                }
             }
 
             if (UseCurveFilter && _dailyBars.Count > 21)
@@ -254,7 +288,11 @@ namespace cAlgo.Robots
                 }
 
                 double curveMidpoint = dailyLow20 + ((dailyHigh20 - dailyLow20) * 0.50);
-                if (Bars.ClosePrices[moveOut] < curveMidpoint) return;
+                if (Bars.ClosePrices[moveOut] < curveMidpoint)
+                {
+                    Print($"[REJECT] {SymbolName} Supply - failed curve filter (close={Bars.ClosePrices[moveOut]:F5}, midpoint={curveMidpoint:F5})");
+                    return;
+                }
             }
 
             double entryPrice = proximalLine;
@@ -267,8 +305,13 @@ namespace cAlgo.Robots
 
             double volumeUnits = Symbol.NormalizeVolumeInUnits(cashRisk / (totalRiskPips * Symbol.PipValue));
 
-            if (volumeUnits > Symbol.VolumeInUnitsMax || volumeUnits < Symbol.VolumeInUnitsMin) return;
+            if (volumeUnits > Symbol.VolumeInUnitsMax || volumeUnits < Symbol.VolumeInUnitsMin)
+            {
+                Print($"[REJECT] {SymbolName} Supply - volume {volumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}]");
+                return;
+            }
 
+            Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits}");
             string zoneId = "Supply_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Red);
             box.IsFilled = true;
