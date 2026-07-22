@@ -39,34 +39,19 @@ namespace cAlgo.Robots
         public bool UseAchievementFilter { get; set; }
 
         private Bars _dailyBars;
-        private bool _firstTickLogged;
 
         private bool IsCommodity => SymbolName.Contains("XBR") || SymbolName.Contains("BRENT") || SymbolName.Contains("XAU") || SymbolName.Contains("GOLD");
 
         protected override void OnStart()
         {
             _dailyBars = MarketData.GetBars(TimeFrame.Daily);
-            Print($"Advanced Multi-Filter Matrix Engine V2.2 Online. Symbol={SymbolName} ChartTimeFrame={Chart.TimeFrame} BarsCount={Bars.Count} LastBarOpen={(Bars.Count > 0 ? Bars.OpenTimes[Bars.Count - 1].ToString("yyyy-MM-dd HH:mm") : "n/a")}");
-
-            // Independent diagnostic: confirms whether bar-close events are reaching the
-            // robot at all, separate from whether the OnBar() override itself is firing.
-            Bars.BarOpened += bars => Print($"[BAROPENED-EVENT] {SymbolName} Bars.BarOpened fired at {Server.TimeInUtc:yyyy-MM-dd HH:mm:ss}");
+            Print("Advanced Multi-Filter Matrix Engine V2.2 Online.");
         }
 
         protected override void OnBar()
         {
-            Print($"[HEARTBEAT] {SymbolName} OnBar fired at {Server.TimeInUtc:yyyy-MM-dd HH:mm} barCount={Bars.Count} lastClosedOpen={(Bars.Count >= 2 ? Bars.OpenTimes[Bars.Count - 2].ToString("yyyy-MM-dd HH:mm") : "n/a")}");
-
-            if (IsWeekendHalt(Server.TimeInUtc))
-            {
-                Print($"[REJECT] {SymbolName} weekend halt");
-                return;
-            }
-            if (Bars.Count < 25)
-            {
-                Print($"[REJECT] {SymbolName} insufficient bars ({Bars.Count} < 25)");
-                return;
-            }
+            if (IsWeekendHalt(Server.TimeInUtc)) return;
+            if (Bars.Count < 25) return;
             int moveOutIndex = Bars.Count - 2;
 
             if (UseTimeFilter)
@@ -74,18 +59,10 @@ namespace cAlgo.Robots
                 // StartHour/EndHour apply uniformly to every symbol so trading-window
                 // behavior is identical and comparable across all instances.
                 int candleHour = Bars.OpenTimes[moveOutIndex].Hour;
-                if (candleHour < StartHour || candleHour >= EndHour)
-                {
-                    Print($"[REJECT] {SymbolName} time filter - candleHour={candleHour} window=[{StartHour},{EndHour})");
-                    return;
-                }
+                if (candleHour < StartHour || candleHour >= EndHour) return;
             }
 
-            if (IsBaseCandle(moveOutIndex))
-            {
-                Print($"[REJECT] {SymbolName} move-out candle is itself a base candle");
-                return;
-            }
+            if (IsBaseCandle(moveOutIndex)) return;
             int baseCount = 0;
             int checkIndex = moveOutIndex - 1;
             while (checkIndex >= 0 && IsBaseCandle(checkIndex))
@@ -95,11 +72,7 @@ namespace cAlgo.Robots
                 if (baseCount > 5) break;
             }
 
-            if (baseCount < 1 || baseCount > 5)
-            {
-                Print($"[REJECT] {SymbolName} baseCount={baseCount} outside 1-5 range");
-                return;
-            }
+            if (baseCount < 1 || baseCount > 5) return;
             int firstBaseIndex = moveOutIndex - baseCount;
             int lastBaseIndex = moveOutIndex - 1;
 
@@ -117,12 +90,6 @@ namespace cAlgo.Robots
 
         protected override void OnTick()
         {
-            if (!_firstTickLogged)
-            {
-                _firstTickLogged = true;
-                Print($"[TICK-HEARTBEAT] {SymbolName} first tick received at {Server.TimeInUtc:yyyy-MM-dd HH:mm:ss}, Bid={Symbol.Bid}");
-            }
-
             if (Server.TimeInUtc.DayOfWeek == DayOfWeek.Friday && Server.TimeInUtc.Hour >= 20)
             {
                 LiquidateEntireProgram();
