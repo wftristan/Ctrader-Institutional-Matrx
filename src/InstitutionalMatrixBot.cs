@@ -39,13 +39,18 @@ namespace cAlgo.Robots
         public bool UseAchievementFilter { get; set; }
 
         private Bars _dailyBars;
+        private bool _firstTickLogged;
 
         private bool IsCommodity => SymbolName.Contains("XBR") || SymbolName.Contains("BRENT") || SymbolName.Contains("XAU") || SymbolName.Contains("GOLD");
 
         protected override void OnStart()
         {
             _dailyBars = MarketData.GetBars(TimeFrame.Daily);
-            Print("Advanced Multi-Filter Matrix Engine V2.2 Online.");
+            Print($"Advanced Multi-Filter Matrix Engine V2.2 Online. Symbol={SymbolName} ChartTimeFrame={Chart.TimeFrame} BarsCount={Bars.Count} LastBarOpen={(Bars.Count > 0 ? Bars.OpenTimes[Bars.Count - 1].ToString("yyyy-MM-dd HH:mm") : "n/a")}");
+
+            // Independent diagnostic: confirms whether bar-close events are reaching the
+            // robot at all, separate from whether the OnBar() override itself is firing.
+            Bars.BarOpened += bars => Print($"[BAROPENED-EVENT] {SymbolName} Bars.BarOpened fired at {Server.TimeInUtc:yyyy-MM-dd HH:mm:ss}");
         }
 
         protected override void OnBar()
@@ -112,6 +117,12 @@ namespace cAlgo.Robots
 
         protected override void OnTick()
         {
+            if (!_firstTickLogged)
+            {
+                _firstTickLogged = true;
+                Print($"[TICK-HEARTBEAT] {SymbolName} first tick received at {Server.TimeInUtc:yyyy-MM-dd HH:mm:ss}, Bid={Symbol.Bid}");
+            }
+
             if (Server.TimeInUtc.DayOfWeek == DayOfWeek.Friday && Server.TimeInUtc.Hour >= 20)
             {
                 LiquidateEntireProgram();
