@@ -50,8 +50,18 @@ namespace cAlgo.Robots
 
         protected override void OnBar()
         {
-            if (IsWeekendHalt(Server.TimeInUtc)) return;
-            if (Bars.Count < 25) return;
+            Print($"[HEARTBEAT] {SymbolName} OnBar fired at {Server.TimeInUtc:yyyy-MM-dd HH:mm} barCount={Bars.Count} lastClosedOpen={(Bars.Count >= 2 ? Bars.OpenTimes[Bars.Count - 2].ToString("yyyy-MM-dd HH:mm") : "n/a")}");
+
+            if (IsWeekendHalt(Server.TimeInUtc))
+            {
+                Print($"[REJECT] {SymbolName} weekend halt");
+                return;
+            }
+            if (Bars.Count < 25)
+            {
+                Print($"[REJECT] {SymbolName} insufficient bars ({Bars.Count} < 25)");
+                return;
+            }
             int moveOutIndex = Bars.Count - 2;
 
             if (UseTimeFilter)
@@ -59,10 +69,18 @@ namespace cAlgo.Robots
                 // StartHour/EndHour apply uniformly to every symbol so trading-window
                 // behavior is identical and comparable across all instances.
                 int candleHour = Bars.OpenTimes[moveOutIndex].Hour;
-                if (candleHour < StartHour || candleHour >= EndHour) return;
+                if (candleHour < StartHour || candleHour >= EndHour)
+                {
+                    Print($"[REJECT] {SymbolName} time filter - candleHour={candleHour} window=[{StartHour},{EndHour})");
+                    return;
+                }
             }
 
-            if (IsBaseCandle(moveOutIndex)) return;
+            if (IsBaseCandle(moveOutIndex))
+            {
+                Print($"[REJECT] {SymbolName} move-out candle is itself a base candle");
+                return;
+            }
             int baseCount = 0;
             int checkIndex = moveOutIndex - 1;
             while (checkIndex >= 0 && IsBaseCandle(checkIndex))
@@ -72,7 +90,11 @@ namespace cAlgo.Robots
                 if (baseCount > 5) break;
             }
 
-            if (baseCount < 1 || baseCount > 5) return;
+            if (baseCount < 1 || baseCount > 5)
+            {
+                Print($"[REJECT] {SymbolName} baseCount={baseCount} outside 1-5 range");
+                return;
+            }
             int firstBaseIndex = moveOutIndex - baseCount;
             int lastBaseIndex = moveOutIndex - 1;
 
