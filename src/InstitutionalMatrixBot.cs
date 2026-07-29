@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using cAlgo.API;
 using cAlgo.API.Internals;
@@ -39,6 +40,13 @@ namespace cAlgo.Robots
         public bool UseAchievementFilter { get; set; }
 
         private Bars _dailyBars;
+
+        // Per-position trail state, keyed by Position.Id. Needed because once the stop is
+        // first moved, position.StopLoss no longer reflects the original 1R risk distance,
+        // so the original distance and how far the trail has progressed must be remembered
+        // independently of the live StopLoss value.
+        private readonly Dictionary<int, double> _originalRiskDistance = new Dictionary<int, double>();
+        private readonly Dictionary<int, int> _trailStage = new Dictionary<int, int>();
 
         private bool IsCommodity => SymbolName.Contains("XBR") || SymbolName.Contains("BRENT") || SymbolName.Contains("XAU") || SymbolName.Contains("GOLD");
 
@@ -97,7 +105,7 @@ namespace cAlgo.Robots
             }
 
             if (IsWeekendHalt(Server.TimeInUtc)) return;
-            ExecuteBreakEvenEngine();
+            ExecuteTrailingEngine();
         }
 
         private bool IsWeekendHalt(DateTime time)
@@ -123,27 +131,44 @@ namespace cAlgo.Robots
             }
         }
 
-        private void ExecuteBreakEvenEngine()
+        // Two-stage trail: at 1R profit, move the stop to breakeven (as before); at 2R
+        // profit, move it again to lock in +1R, rather than leaving it parked at breakeven
+        // for the remainder of the trade. The take profit target is never changed - this
+        // only protects more of a favorable move that stalls before reaching the full target.
+        private void ExecuteTrailingEngine()
         {
             var activePositions = Positions.Where(p => p.SymbolName == SymbolName && (p.Label == "DemandEntry" || p.Label == "SupplyEntry")).ToArray();
 
             foreach (var position in activePositions)
             {
                 if (position.StopLoss == null) continue;
-                if (position.TradeType == TradeType.Buy && position.StopLoss.Value >= position.EntryPrice) continue;
-                if (position.TradeType == TradeType.Sell && position.StopLoss.Value <= position.EntryPrice) continue;
 
-                double initialRiskPriceDistance = Math.Abs(position.EntryPrice - position.StopLoss.Value);
-
-                if (position.TradeType == TradeType.Buy && Symbol.Bid >= (position.EntryPrice + initialRiskPriceDistance))
+                if (!_originalRiskDistance.ContainsKey(position.Id))
                 {
-                    ModifyPosition(position, position.EntryPrice, position.TakeProfit, ProtectionType.Absolute);
-                    Print("[1R TRAIL] Stop loss moved to break-even.");
+                    _originalRiskDistance[position.Id] = Math.Abs(position.EntryPrice - position.StopLoss.Value);
+                    _trailStage[position.Id] = 0;
                 }
-                else if (position.TradeType == TradeType.Sell && Symbol.Ask <= (position.EntryPrice - initialRiskPriceDistance))
+
+                double oneR = _originalRiskDistance[position.Id];
+                int stage = _trailStage[position.Id];
+                if (stage >= 2 || oneR <= 0) continue;
+
+                bool isBuy = position.TradeType == TradeType.Buy;
+                double currentPrice = isBuy ? Symbol.Bid : Symbol.Ask;
+                double favorableMove = isBuy ? currentPrice - position.EntryPrice : position.EntryPrice - currentPrice;
+
+                if (stage < 1 && favorableMove >= oneR)
                 {
                     ModifyPosition(position, position.EntryPrice, position.TakeProfit, ProtectionType.Absolute);
-                    Print("[1R TRAIL] Stop loss moved to break-even.");
+                    _trailStage[position.Id] = 1;
+                    Print($"[TRAIL] {SymbolName} stage 1: stop moved to break-even at {favorableMove / oneR:F2}R.");
+                }
+                else if (stage < 2 && favorableMove >= oneR * 2.0)
+                {
+                    double lockedInPrice = isBuy ? position.EntryPrice + oneR : position.EntryPrice - oneR;
+                    ModifyPosition(position, lockedInPrice, position.TakeProfit, ProtectionType.Absolute);
+                    _trailStage[position.Id] = 2;
+                    Print($"[TRAIL] {SymbolName} stage 2: stop moved to +1R at {favorableMove / oneR:F2}R.");
                 }
             }
         }
