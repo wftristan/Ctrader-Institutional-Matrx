@@ -23,7 +23,8 @@ namespace cAlgo.Robots
         [Parameter("Stop Loss Buffer (Pips)", Group = "Execution Filters", DefaultValue = 2.0, MinValue = 0.0)]
         public double SlBufferPips { get; set; }
 
-        // 2. Advanced Odds Enhancers Configuration
+        // 2. Time-of-day gate - separate from the Odds Enhancer score below, since it's not
+        // one of the 8 scored factors in the original methodology.
         [Parameter("Filter Time of Day", Group = "Odds Enhancer: Time of Day", DefaultValue = true)]
         public bool UseTimeFilter { get; set; }
 
@@ -33,13 +34,15 @@ namespace cAlgo.Robots
         [Parameter("End Trading Hour (Server)", Group = "Odds Enhancer: Time of Day", DefaultValue = 22, MinValue = 0, MaxValue = 23)]
         public int EndHour { get; set; }
 
-        [Parameter("Filter Macro Curve", Group = "Odds Enhancer: Curve Location", DefaultValue = true)]
-        public bool UseCurveFilter { get; set; }
-
-        [Parameter("Filter Zone Achievement", Group = "Odds Enhancer: Structure Break", DefaultValue = true)]
-        public bool UseAchievementFilter { get; set; }
+        // 3. Odds Enhancer scoring - all 8 factors from the original methodology are always
+        // evaluated and contribute points (max 15 total); this single threshold replaces the
+        // old per-factor on/off toggles as the only gate on setup quality.
+        [Parameter("Minimum Score To Trade (0-15)", Group = "Odds Enhancer: Scoring", DefaultValue = 6, MinValue = 0, MaxValue = 15)]
+        public int MinimumScore { get; set; }
 
         private Bars _dailyBars;
+        private Bars _itfBars;
+        private ExponentialMovingAverage _itfEma;
 
         // Per-position trail state, keyed by Position.Id. Needed because once the stop is
         // first moved, position.StopLoss no longer reflects the original 1R risk distance,
@@ -53,7 +56,22 @@ namespace cAlgo.Robots
         protected override void OnStart()
         {
             _dailyBars = MarketData.GetBars(TimeFrame.Daily);
-            Print("Advanced Multi-Filter Matrix Engine V2.2 Online.");
+
+            TimeFrame itfTimeFrame = GetOneTierUp(Bars.TimeFrame);
+            _itfBars = MarketData.GetBars(itfTimeFrame);
+            _itfEma = Indicators.ExponentialMovingAverage(_itfBars.ClosePrices, 20);
+
+            Print($"Advanced Multi-Filter Matrix Engine V2.3 Online. ITF={itfTimeFrame}");
+        }
+
+        // Intermediate Timeframe is one tier above the chart this instance is running on:
+        // M15 -> H1, H1 -> H4. Anything else falls back to Daily.
+        private TimeFrame GetOneTierUp(TimeFrame tf)
+        {
+            if (tf == TimeFrame.Minute15) return TimeFrame.Hour;
+            if (tf == TimeFrame.Hour) return TimeFrame.Hour4;
+            if (tf == TimeFrame.Hour4) return TimeFrame.Daily;
+            return TimeFrame.Daily;
         }
 
         protected override void OnBar()
@@ -77,10 +95,10 @@ namespace cAlgo.Robots
             {
                 baseCount++;
                 checkIndex--;
-                if (baseCount > 5) break;
+                if (baseCount >= 10) break; // beyond this scores 0 for base-candle-count anyway
             }
 
-            if (baseCount < 1 || baseCount > 5) return;
+            if (baseCount < 1) return; // need at least one base candle for a zone to exist at all
             int firstBaseIndex = moveOutIndex - baseCount;
             int lastBaseIndex = moveOutIndex - 1;
 
@@ -184,37 +202,70 @@ namespace cAlgo.Robots
 
             double proximalLine = baseCount == 1 ? Bars.HighPrices[lastBase] : GetMaxBodyTop(firstBase, lastBase);
             double distalLine = GetMinLow(firstBase, lastBase);
-
             double baseHeight = proximalLine - distalLine;
-            if ((Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]) < (baseHeight * 3.0))
+            double moveOutRange = Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut];
+
+            var s = new List<string>();
+            int score = 0;
+
+            // 1. Zone Achievement (0 or 2): close must break the recent local high.
+            double localHighest = double.MinValue;
+            int achievementLookback = IsCommodity ? 20 : 10;
+            for (int i = 1; i <= achievementLookback; i++)
             {
-                Print($"[REJECT] {SymbolName} Demand - failed 3x validation ratio (moveOutRange={Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]:F5}, baseHeight*3={baseHeight * 3.0:F5})");
-                return;
+                int idx = moveOut - i;
+                if (idx >= 0 && Bars.HighPrices[idx] > localHighest) localHighest = Bars.HighPrices[idx];
+            }
+            int achievementScore = Bars.ClosePrices[moveOut] >= localHighest ? 2 : 0;
+            score += achievementScore; s.Add($"Achievement={achievementScore}");
+
+            // 2. Base Candle Count (0/1/2): tighter consolidation scores higher.
+            int baseCountScore = baseCount <= 3 ? 2 : (baseCount <= 6 ? 1 : 0);
+            score += baseCountScore; s.Add($"BaseCandles={baseCountScore}");
+
+            // 3. Zone Freshness (1 or 2): has price already traded through this range recently?
+            bool fresh = IsZoneFresh(proximalLine, distalLine, firstBase, 50);
+            int freshnessScore = fresh ? 2 : 1;
+            score += freshnessScore; s.Add($"Freshness={freshnessScore}");
+
+            // 4. Risk-to-Reward Ratio (0/1/2), scored from the configured ratio.
+            int rrScore = RiskRewardRatio >= 4.0 ? 2 : (RiskRewardRatio >= 2.5 ? 1 : 0);
+            score += rrScore; s.Add($"RR={rrScore}");
+
+            // 5. Zone Strength (0/1/2): graduated version of the move-out/base ratio.
+            double strengthRatio = baseHeight > 0 ? moveOutRange / baseHeight : 0;
+            int strengthScore = strengthRatio >= 3.0 ? 2 : (strengthRatio >= 1.5 ? 1 : 0);
+            score += strengthScore; s.Add($"Strength={strengthScore}");
+
+            // 6 & 7. ITF Trend (0/1/2) and EMA20 Confluence (0/1).
+            int trendScore = 0, emaScore = 0;
+            if (_itfBars.Count > 25 && _itfEma.Result.Count > 25)
+            {
+                int itfIdx = _itfBars.Count - 2;
+                double emaNow = _itfEma.Result[itfIdx];
+                double emaPrior = _itfEma.Result[Math.Max(0, itfIdx - 5)];
+                bool itfUptrend = _itfBars.ClosePrices[itfIdx] > emaNow && emaNow > emaPrior;
+                bool itfDowntrend = _itfBars.ClosePrices[itfIdx] < emaNow && emaNow < emaPrior;
+
+                trendScore = itfUptrend ? 2 : (!itfDowntrend ? 1 : 0);
+                score += trendScore; s.Add($"Trend={trendScore}");
+
+                double zoneLow = Math.Min(proximalLine, distalLine);
+                double zoneHigh = Math.Max(proximalLine, distalLine);
+                bool emaInZone = emaNow >= zoneLow && emaNow <= zoneHigh;
+                emaScore = (emaInZone && itfUptrend) ? 1 : 0;
+                score += emaScore; s.Add($"EMA={emaScore}");
+            }
+            else
+            {
+                s.Add("Trend=0(no data)"); s.Add("EMA=0(no data)");
             }
 
-            if (UseAchievementFilter)
+            // 8. Price Direction + Curve Location (0 or 2): bottom half of the 20-day daily range.
+            int curveScore = 0;
+            if (_dailyBars.Count > 21)
             {
-                double localHighest = double.MinValue;
-                int lookbackWindow = IsCommodity ? 20 : 10;
-
-                for (int i = 1; i <= lookbackWindow; i++)
-                {
-                    int indexToCheck = moveOut - i;
-                    if (indexToCheck >= 0 && Bars.HighPrices[indexToCheck] > localHighest)
-                        localHighest = Bars.HighPrices[indexToCheck];
-                }
-
-                if (Bars.ClosePrices[moveOut] < localHighest)
-                {
-                    Print($"[REJECT] {SymbolName} Demand - failed achievement filter (close={Bars.ClosePrices[moveOut]:F5}, localHighest={localHighest:F5})");
-                    return;
-                }
-            }
-
-            if (UseCurveFilter && _dailyBars.Count > 21)
-            {
-                double dailyHigh20 = double.MinValue;
-                double dailyLow20 = double.MaxValue;
+                double dailyHigh20 = double.MinValue, dailyLow20 = double.MaxValue;
                 int lastDailyClosedIndex = _dailyBars.Count - 2;
                 for (int i = 0; i < 20; i++)
                 {
@@ -225,13 +276,17 @@ namespace cAlgo.Robots
                         if (_dailyBars.LowPrices[idx] < dailyLow20) dailyLow20 = _dailyBars.LowPrices[idx];
                     }
                 }
+                double curveMidpoint = dailyLow20 + (dailyHigh20 - dailyLow20) * 0.50;
+                curveScore = Bars.ClosePrices[moveOut] <= curveMidpoint ? 2 : 0;
+            }
+            score += curveScore; s.Add($"Curve={curveScore}");
 
-                double curveMidpoint = dailyLow20 + ((dailyHigh20 - dailyLow20) * 0.50);
-                if (Bars.ClosePrices[moveOut] > curveMidpoint)
-                {
-                    Print($"[REJECT] {SymbolName} Demand - failed curve filter (close={Bars.ClosePrices[moveOut]:F5}, midpoint={curveMidpoint:F5})");
-                    return;
-                }
+            Print($"[SCORE] {SymbolName} Demand total={score}/15 ({string.Join(", ", s)})");
+
+            if (score < MinimumScore)
+            {
+                Print($"[REJECT] {SymbolName} Demand - score {score} below minimum {MinimumScore}");
+                return;
             }
 
             double entryPrice = proximalLine;
@@ -250,7 +305,7 @@ namespace cAlgo.Robots
                 return;
             }
 
-            Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits}");
+            Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score}");
             string zoneId = "Demand_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Green);
             box.IsFilled = true;
@@ -270,37 +325,70 @@ namespace cAlgo.Robots
 
             double proximalLine = baseCount == 1 ? Bars.LowPrices[lastBase] : GetMinBodyBottom(firstBase, lastBase);
             double distalLine = GetMaxHigh(firstBase, lastBase);
-
             double baseHeight = distalLine - proximalLine;
-            if ((Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]) < (baseHeight * 3.0))
+            double moveOutRange = Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut];
+
+            var s = new List<string>();
+            int score = 0;
+
+            // 1. Zone Achievement (0 or 2): close must break the recent local low.
+            double localLowest = double.MaxValue;
+            int achievementLookback = IsCommodity ? 20 : 10;
+            for (int i = 1; i <= achievementLookback; i++)
             {
-                Print($"[REJECT] {SymbolName} Supply - failed 3x validation ratio (moveOutRange={Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut]:F5}, baseHeight*3={baseHeight * 3.0:F5})");
-                return;
+                int idx = moveOut - i;
+                if (idx >= 0 && Bars.LowPrices[idx] < localLowest) localLowest = Bars.LowPrices[idx];
+            }
+            int achievementScore = Bars.ClosePrices[moveOut] <= localLowest ? 2 : 0;
+            score += achievementScore; s.Add($"Achievement={achievementScore}");
+
+            // 2. Base Candle Count (0/1/2): tighter consolidation scores higher.
+            int baseCountScore = baseCount <= 3 ? 2 : (baseCount <= 6 ? 1 : 0);
+            score += baseCountScore; s.Add($"BaseCandles={baseCountScore}");
+
+            // 3. Zone Freshness (1 or 2): has price already traded through this range recently?
+            bool fresh = IsZoneFresh(proximalLine, distalLine, firstBase, 50);
+            int freshnessScore = fresh ? 2 : 1;
+            score += freshnessScore; s.Add($"Freshness={freshnessScore}");
+
+            // 4. Risk-to-Reward Ratio (0/1/2), scored from the configured ratio.
+            int rrScore = RiskRewardRatio >= 4.0 ? 2 : (RiskRewardRatio >= 2.5 ? 1 : 0);
+            score += rrScore; s.Add($"RR={rrScore}");
+
+            // 5. Zone Strength (0/1/2): graduated version of the move-out/base ratio.
+            double strengthRatio = baseHeight > 0 ? moveOutRange / baseHeight : 0;
+            int strengthScore = strengthRatio >= 3.0 ? 2 : (strengthRatio >= 1.5 ? 1 : 0);
+            score += strengthScore; s.Add($"Strength={strengthScore}");
+
+            // 6 & 7. ITF Trend (0/1/2) and EMA20 Confluence (0/1).
+            int trendScore = 0, emaScore = 0;
+            if (_itfBars.Count > 25 && _itfEma.Result.Count > 25)
+            {
+                int itfIdx = _itfBars.Count - 2;
+                double emaNow = _itfEma.Result[itfIdx];
+                double emaPrior = _itfEma.Result[Math.Max(0, itfIdx - 5)];
+                bool itfUptrend = _itfBars.ClosePrices[itfIdx] > emaNow && emaNow > emaPrior;
+                bool itfDowntrend = _itfBars.ClosePrices[itfIdx] < emaNow && emaNow < emaPrior;
+
+                trendScore = itfDowntrend ? 2 : (!itfUptrend ? 1 : 0);
+                score += trendScore; s.Add($"Trend={trendScore}");
+
+                double zoneLow = Math.Min(proximalLine, distalLine);
+                double zoneHigh = Math.Max(proximalLine, distalLine);
+                bool emaInZone = emaNow >= zoneLow && emaNow <= zoneHigh;
+                emaScore = (emaInZone && itfDowntrend) ? 1 : 0;
+                score += emaScore; s.Add($"EMA={emaScore}");
+            }
+            else
+            {
+                s.Add("Trend=0(no data)"); s.Add("EMA=0(no data)");
             }
 
-            if (UseAchievementFilter)
+            // 8. Price Direction + Curve Location (0 or 2): top half of the 20-day daily range.
+            int curveScore = 0;
+            if (_dailyBars.Count > 21)
             {
-                double localLowest = double.MaxValue;
-                int lookbackWindow = IsCommodity ? 20 : 10;
-
-                for (int i = 1; i <= lookbackWindow; i++)
-                {
-                    int indexToCheck = moveOut - i;
-                    if (indexToCheck >= 0 && Bars.LowPrices[indexToCheck] < localLowest)
-                        localLowest = Bars.LowPrices[indexToCheck];
-                }
-
-                if (Bars.ClosePrices[moveOut] > localLowest)
-                {
-                    Print($"[REJECT] {SymbolName} Supply - failed achievement filter (close={Bars.ClosePrices[moveOut]:F5}, localLowest={localLowest:F5})");
-                    return;
-                }
-            }
-
-            if (UseCurveFilter && _dailyBars.Count > 21)
-            {
-                double dailyHigh20 = double.MinValue;
-                double dailyLow20 = double.MaxValue;
+                double dailyHigh20 = double.MinValue, dailyLow20 = double.MaxValue;
                 int lastDailyClosedIndex = _dailyBars.Count - 2;
                 for (int i = 0; i < 20; i++)
                 {
@@ -311,13 +399,17 @@ namespace cAlgo.Robots
                         if (_dailyBars.LowPrices[idx] < dailyLow20) dailyLow20 = _dailyBars.LowPrices[idx];
                     }
                 }
+                double curveMidpoint = dailyLow20 + (dailyHigh20 - dailyLow20) * 0.50;
+                curveScore = Bars.ClosePrices[moveOut] >= curveMidpoint ? 2 : 0;
+            }
+            score += curveScore; s.Add($"Curve={curveScore}");
 
-                double curveMidpoint = dailyLow20 + ((dailyHigh20 - dailyLow20) * 0.50);
-                if (Bars.ClosePrices[moveOut] < curveMidpoint)
-                {
-                    Print($"[REJECT] {SymbolName} Supply - failed curve filter (close={Bars.ClosePrices[moveOut]:F5}, midpoint={curveMidpoint:F5})");
-                    return;
-                }
+            Print($"[SCORE] {SymbolName} Supply total={score}/15 ({string.Join(", ", s)})");
+
+            if (score < MinimumScore)
+            {
+                Print($"[REJECT] {SymbolName} Supply - score {score} below minimum {MinimumScore}");
+                return;
             }
 
             double entryPrice = proximalLine;
@@ -336,13 +428,29 @@ namespace cAlgo.Robots
                 return;
             }
 
-            Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits}");
+            Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score}");
             string zoneId = "Supply_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Red);
             box.IsFilled = true;
 
             CancelPendingOrders("SupplyEntry");
             PlaceLimitOrder(TradeType.Sell, SymbolName, volumeUnits, entryPrice, "SupplyEntry", stopLossPrice, takeProfitPrice, ProtectionType.Absolute);
+        }
+
+        // Scans back through recent bars, before this zone's base candles began, to see if
+        // price has already traded through the zone's price range. If so, treat it as tested
+        // rather than a fully fresh/untested zone.
+        private bool IsZoneFresh(double proximal, double distal, int beforeIndex, int lookback)
+        {
+            double zoneLow = Math.Min(proximal, distal);
+            double zoneHigh = Math.Max(proximal, distal);
+            for (int i = 1; i <= lookback; i++)
+            {
+                int idx = beforeIndex - i;
+                if (idx < 0) break;
+                if (Bars.LowPrices[idx] <= zoneHigh && Bars.HighPrices[idx] >= zoneLow) return false;
+            }
+            return true;
         }
 
         private bool IsBaseCandle(int index)
