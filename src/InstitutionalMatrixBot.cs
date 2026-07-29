@@ -193,13 +193,6 @@ namespace cAlgo.Robots
 
         private void ProcessDemandZone(int firstBase, int lastBase, int moveOut, int baseCount)
         {
-            // Don't stack a new demand order/position on top of one already open for this symbol.
-            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "DemandEntry"))
-            {
-                Print($"[REJECT] {SymbolName} Demand - position already open");
-                return;
-            }
-
             double proximalLine = baseCount == 1 ? Bars.HighPrices[lastBase] : GetMaxBodyTop(firstBase, lastBase);
             double distalLine = GetMinLow(firstBase, lastBase);
             double baseHeight = proximalLine - distalLine;
@@ -283,6 +276,14 @@ namespace cAlgo.Robots
 
             Print($"[SCORE] {SymbolName} Demand total={score}/15 ({string.Join(", ", s)})");
 
+            // Don't stack a new demand order/position on top of one already open for this symbol.
+            // Checked after scoring so every candidate gets logged regardless of open positions.
+            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "DemandEntry"))
+            {
+                Print($"[REJECT] {SymbolName} Demand - position already open");
+                return;
+            }
+
             if (score < MinimumScore)
             {
                 Print($"[REJECT] {SymbolName} Demand - score {score} below minimum {MinimumScore}");
@@ -316,13 +317,6 @@ namespace cAlgo.Robots
 
         private void ProcessSupplyZone(int firstBase, int lastBase, int moveOut, int baseCount)
         {
-            // Don't stack a new supply order/position on top of one already open for this symbol.
-            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "SupplyEntry"))
-            {
-                Print($"[REJECT] {SymbolName} Supply - position already open");
-                return;
-            }
-
             double proximalLine = baseCount == 1 ? Bars.LowPrices[lastBase] : GetMinBodyBottom(firstBase, lastBase);
             double distalLine = GetMaxHigh(firstBase, lastBase);
             double baseHeight = distalLine - proximalLine;
@@ -405,6 +399,14 @@ namespace cAlgo.Robots
             score += curveScore; s.Add($"Curve={curveScore}");
 
             Print($"[SCORE] {SymbolName} Supply total={score}/15 ({string.Join(", ", s)})");
+
+            // Don't stack a new supply order/position on top of one already open for this symbol.
+            // Checked after scoring so every candidate gets logged regardless of open positions.
+            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "SupplyEntry"))
+            {
+                Print($"[REJECT] {SymbolName} Supply - position already open");
+                return;
+            }
 
             if (score < MinimumScore)
             {
