@@ -276,11 +276,16 @@ namespace cAlgo.Robots
 
             Print($"[SCORE] {SymbolName} Demand total={score}/15 ({string.Join(", ", s)})");
 
-            // Don't stack a new demand order/position on top of one already open for this symbol.
             // Checked after scoring so every candidate gets logged regardless of open positions.
-            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "DemandEntry"))
+            // Blocks a new Demand entry if a position is already open on this symbol in either
+            // direction, or if an opposite-direction (Supply) order is still resting - only one
+            // net directional stance is allowed per symbol at a time. A same-direction pending
+            // order is still fine to replace (handled by CancelPendingOrders below).
+            bool positionOpen = Positions.Any(p => p.SymbolName == SymbolName && (p.Label == "DemandEntry" || p.Label == "SupplyEntry"));
+            bool oppositePending = PendingOrders.Any(o => o.SymbolName == SymbolName && o.Label == "SupplyEntry");
+            if (positionOpen || oppositePending)
             {
-                Print($"[REJECT] {SymbolName} Demand - position already open");
+                Print($"[REJECT] {SymbolName} Demand - already exposed on this symbol (open position or opposite pending order)");
                 return;
             }
 
@@ -400,11 +405,16 @@ namespace cAlgo.Robots
 
             Print($"[SCORE] {SymbolName} Supply total={score}/15 ({string.Join(", ", s)})");
 
-            // Don't stack a new supply order/position on top of one already open for this symbol.
             // Checked after scoring so every candidate gets logged regardless of open positions.
-            if (Positions.Any(p => p.SymbolName == SymbolName && p.Label == "SupplyEntry"))
+            // Blocks a new Supply entry if a position is already open on this symbol in either
+            // direction, or if an opposite-direction (Demand) order is still resting - only one
+            // net directional stance is allowed per symbol at a time. A same-direction pending
+            // order is still fine to replace (handled by CancelPendingOrders below).
+            bool positionOpen = Positions.Any(p => p.SymbolName == SymbolName && (p.Label == "DemandEntry" || p.Label == "SupplyEntry"));
+            bool oppositePending = PendingOrders.Any(o => o.SymbolName == SymbolName && o.Label == "DemandEntry");
+            if (positionOpen || oppositePending)
             {
-                Print($"[REJECT] {SymbolName} Supply - position already open");
+                Print($"[REJECT] {SymbolName} Supply - already exposed on this symbol (open position or opposite pending order)");
                 return;
             }
 
