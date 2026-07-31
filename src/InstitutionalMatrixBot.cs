@@ -318,7 +318,7 @@ namespace cAlgo.Robots
             double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
             if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
             {
-                Print($"[REJECT] {SymbolName} Demand - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}]");
+                Print($"[REJECT] {SymbolName} Demand - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
                 return;
             }
             double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
@@ -454,7 +454,7 @@ namespace cAlgo.Robots
             double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
             if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
             {
-                Print($"[REJECT] {SymbolName} Supply - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}]");
+                Print($"[REJECT] {SymbolName} Supply - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
                 return;
             }
             double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
