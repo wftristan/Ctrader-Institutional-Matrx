@@ -10,12 +10,10 @@ namespace cAlgo.Robots
     [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
     public class InstitutionalMatrixBot : Robot
     {
-        // 1. Upgraded Risk Configuration Matrix
-        [Parameter("Base Account Risk (%)", Group = "Risk Management", DefaultValue = 0.25, MinValue = 0.05, MaxValue = 2.0)]
+        // 1. Risk Configuration - standardized flat across every instrument while testing,
+        // so results are comparable like-for-like rather than scaled per-symbol.
+        [Parameter("Account Risk (%)", Group = "Risk Management", DefaultValue = 0.5, MinValue = 0.05, MaxValue = 2.0)]
         public double RiskPercent { get; set; }
-
-        [Parameter("Commodity Scaled Risk (%)", Group = "Risk Management", DefaultValue = 0.10, MinValue = 0.01, MaxValue = 1.0)]
-        public double CommodityRiskPercent { get; set; }
 
         [Parameter("Risk-to-Reward Ratio (1:X)", Group = "Risk Management", DefaultValue = 3.0, MinValue = 1.0)]
         public double RiskRewardRatio { get; set; }
@@ -307,8 +305,10 @@ namespace cAlgo.Robots
             double totalRiskPips = (entryPrice - stopLossPrice) / Symbol.PipSize;
             double takeProfitPrice = entryPrice + (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
 
-            double underlyingRisk = IsCommodity ? CommodityRiskPercent : RiskPercent;
-            double cashRisk = Account.Equity * (underlyingRisk / 100.0);
+            // Balance (not Equity) is used so the risked amount is based on closed P&L only,
+            // not inflated or deflated by whatever's currently floating on open positions -
+            // keeps sizing standardized and comparable while testing.
+            double cashRisk = Account.Balance * (RiskPercent / 100.0);
 
             // Check the RAW risk-calculated volume against the broker's min/max BEFORE
             // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
@@ -441,8 +441,10 @@ namespace cAlgo.Robots
             double totalRiskPips = (stopLossPrice - entryPrice) / Symbol.PipSize;
             double takeProfitPrice = entryPrice - (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
 
-            double underlyingRisk = IsCommodity ? CommodityRiskPercent : RiskPercent;
-            double cashRisk = Account.Equity * (underlyingRisk / 100.0);
+            // Balance (not Equity) is used so the risked amount is based on closed P&L only,
+            // not inflated or deflated by whatever's currently floating on open positions -
+            // keeps sizing standardized and comparable while testing.
+            double cashRisk = Account.Balance * (RiskPercent / 100.0);
 
             // Check the RAW risk-calculated volume against the broker's min/max BEFORE
             // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
