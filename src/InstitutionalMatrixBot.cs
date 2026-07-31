@@ -62,6 +62,13 @@ namespace cAlgo.Robots
             _itfEma = Indicators.ExponentialMovingAverage(_itfBars.ClosePrices, 20);
 
             Print($"Advanced Multi-Filter Matrix Engine V2.3 Online. ITF={itfTimeFrame}");
+
+            // One-off dump of this symbol's real sizing constraints. MinVolumeCashPerPip is the
+            // $ risk incurred per pip of stop distance when trading the broker's smallest tradable
+            // size - it's the floor no risk% setting can get under, and it's what's needed to work
+            // out a normalized risk% per market that neither over-risks nor stalls out on rejects.
+            double minVolumeCashPerPip = Symbol.VolumeInUnitsMin * Symbol.PipValue;
+            Print($"[SYMBOL INFO] {SymbolName} VolumeInUnitsMin={Symbol.VolumeInUnitsMin} VolumeInUnitsMax={Symbol.VolumeInUnitsMax} VolumeInUnitsStep={Symbol.VolumeInUnitsStep} PipValue={Symbol.PipValue:F6} PipSize={Symbol.PipSize} MinVolumeCashPerPip={minVolumeCashPerPip:F4}");
         }
 
         // Intermediate Timeframe is one tier above the chart this instance is running on:
@@ -303,13 +310,18 @@ namespace cAlgo.Robots
             double underlyingRisk = IsCommodity ? CommodityRiskPercent : RiskPercent;
             double cashRisk = Account.Equity * (underlyingRisk / 100.0);
 
-            double volumeUnits = Symbol.NormalizeVolumeInUnits(cashRisk / (totalRiskPips * Symbol.PipValue));
-
-            if (volumeUnits > Symbol.VolumeInUnitsMax || volumeUnits < Symbol.VolumeInUnitsMin)
+            // Check the RAW risk-calculated volume against the broker's min/max BEFORE
+            // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
+            // minimum tradable size rather than producing something below it, so checking
+            // the normalized value here would silently oversize the trade instead of
+            // skipping it as intended.
+            double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
+            if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
             {
-                Print($"[REJECT] {SymbolName} Demand - volume {volumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}]");
+                Print($"[REJECT] {SymbolName} Demand - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}]");
                 return;
             }
+            double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
 
             Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score}");
             string zoneId = "Demand_Block_" + firstBase;
@@ -432,13 +444,18 @@ namespace cAlgo.Robots
             double underlyingRisk = IsCommodity ? CommodityRiskPercent : RiskPercent;
             double cashRisk = Account.Equity * (underlyingRisk / 100.0);
 
-            double volumeUnits = Symbol.NormalizeVolumeInUnits(cashRisk / (totalRiskPips * Symbol.PipValue));
-
-            if (volumeUnits > Symbol.VolumeInUnitsMax || volumeUnits < Symbol.VolumeInUnitsMin)
+            // Check the RAW risk-calculated volume against the broker's min/max BEFORE
+            // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
+            // minimum tradable size rather than producing something below it, so checking
+            // the normalized value here would silently oversize the trade instead of
+            // skipping it as intended.
+            double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
+            if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
             {
-                Print($"[REJECT] {SymbolName} Supply - volume {volumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}]");
+                Print($"[REJECT] {SymbolName} Supply - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}]");
                 return;
             }
+            double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
 
             Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score}");
             string zoneId = "Supply_Block_" + firstBase;
