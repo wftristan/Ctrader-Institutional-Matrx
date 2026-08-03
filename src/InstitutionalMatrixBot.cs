@@ -323,6 +323,18 @@ namespace cAlgo.Robots
             }
             double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
 
+            // Check available margin BEFORE placing. Without this, an order the account can't
+            // actually afford still gets sent and briefly accepted by the broker, only to be
+            // rejected asynchronously seconds/minutes later once margin is reserved - during
+            // which the stacking guard above treats the symbol as exposed for a position that
+            // was never really going to exist.
+            double requiredMargin = Symbol.GetEstimatedMargin(TradeType.Buy, volumeUnits);
+            if (requiredMargin > Account.FreeMargin)
+            {
+                Print($"[REJECT] {SymbolName} Demand - insufficient margin: requires {requiredMargin:F2}, free margin {Account.FreeMargin:F2} (volume={volumeUnits})");
+                return;
+            }
+
             Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score}");
             string zoneId = "Demand_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Green);
@@ -458,6 +470,18 @@ namespace cAlgo.Robots
                 return;
             }
             double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
+
+            // Check available margin BEFORE placing. Without this, an order the account can't
+            // actually afford still gets sent and briefly accepted by the broker, only to be
+            // rejected asynchronously seconds/minutes later once margin is reserved - during
+            // which the stacking guard above treats the symbol as exposed for a position that
+            // was never really going to exist.
+            double requiredMargin = Symbol.GetEstimatedMargin(TradeType.Sell, volumeUnits);
+            if (requiredMargin > Account.FreeMargin)
+            {
+                Print($"[REJECT] {SymbolName} Supply - insufficient margin: requires {requiredMargin:F2}, free margin {Account.FreeMargin:F2} (volume={volumeUnits})");
+                return;
+            }
 
             Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score}");
             string zoneId = "Supply_Block_" + firstBase;
