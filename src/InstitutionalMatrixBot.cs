@@ -11,9 +11,15 @@ namespace cAlgo.Robots
     public class InstitutionalMatrixBot : Robot
     {
         // 1. Risk Configuration - standardized flat across every instrument while testing,
-        // so results are comparable like-for-like rather than scaled per-symbol.
+        // so results are comparable like-for-like rather than scaled per-symbol. US 500 is
+        // the one deliberate exception: its price is disproportionately large relative to
+        // this account's balance, so the flat % leaves it unable to clear the broker's
+        // minimum position size on typical-width stops - it gets its own higher rate instead.
         [Parameter("Account Risk (%)", Group = "Risk Management", DefaultValue = 2.0, MinValue = 0.05, MaxValue = 2.0)]
         public double RiskPercent { get; set; }
+
+        [Parameter("US 500 Risk (%)", Group = "Risk Management", DefaultValue = 3.0, MinValue = 0.05, MaxValue = 5.0)]
+        public double Us500RiskPercent { get; set; }
 
         [Parameter("Risk-to-Reward Ratio (1:X)", Group = "Risk Management", DefaultValue = 3.0, MinValue = 1.0)]
         public double RiskRewardRatio { get; set; }
@@ -50,6 +56,7 @@ namespace cAlgo.Robots
         private readonly Dictionary<int, int> _trailStage = new Dictionary<int, int>();
 
         private bool IsCommodity => SymbolName.Contains("XBR") || SymbolName.Contains("BRENT") || SymbolName.Contains("XAU") || SymbolName.Contains("GOLD");
+        private bool IsUS500 => SymbolName.Contains("US 500") || SymbolName.Contains("US500") || SymbolName.Contains("GSPC") || SymbolName.Contains("S&P");
 
         protected override void OnStart()
         {
@@ -307,8 +314,10 @@ namespace cAlgo.Robots
 
             // Balance (not Equity) is used so the risked amount is based on closed P&L only,
             // not inflated or deflated by whatever's currently floating on open positions -
-            // keeps sizing standardized and comparable while testing.
-            double cashRisk = Account.Balance * (RiskPercent / 100.0);
+            // keeps sizing standardized and comparable while testing. US 500 uses its own
+            // higher rate (see IsUS500) since the flat rate can't clear its minimum size.
+            double underlyingRisk = IsUS500 ? Us500RiskPercent : RiskPercent;
+            double cashRisk = Account.Balance * (underlyingRisk / 100.0);
 
             // Check the RAW risk-calculated volume against the broker's min/max BEFORE
             // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
@@ -455,8 +464,10 @@ namespace cAlgo.Robots
 
             // Balance (not Equity) is used so the risked amount is based on closed P&L only,
             // not inflated or deflated by whatever's currently floating on open positions -
-            // keeps sizing standardized and comparable while testing.
-            double cashRisk = Account.Balance * (RiskPercent / 100.0);
+            // keeps sizing standardized and comparable while testing. US 500 uses its own
+            // higher rate (see IsUS500) since the flat rate can't clear its minimum size.
+            double underlyingRisk = IsUS500 ? Us500RiskPercent : RiskPercent;
+            double cashRisk = Account.Balance * (underlyingRisk / 100.0);
 
             // Check the RAW risk-calculated volume against the broker's min/max BEFORE
             // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
