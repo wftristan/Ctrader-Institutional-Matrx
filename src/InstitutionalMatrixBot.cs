@@ -12,14 +12,13 @@ namespace cAlgo.Robots
     {
         // 1. Risk Configuration - standardized flat across every instrument while testing,
         // so results are comparable like-for-like rather than scaled per-symbol. US 500 is
-        // the one deliberate exception: its price is disproportionately large relative to
-        // this account's balance, so the flat % leaves it unable to clear the broker's
-        // minimum position size on typical-width stops - it gets its own higher rate instead.
+        // the one deliberate exception: its real margin cost (~330 per unit on this account,
+        // confirmed from live [REJECT]...insufficient margin logs) is too large relative to
+        // balance for risk-based sizing to work at all - a tighter stop still computes a
+        // multi-unit position that blows the margin budget. It always trades the broker's
+        // minimum size instead (see IsUS500 usage below); this parameter no longer applies to it.
         [Parameter("Account Risk (%)", Group = "Risk Management", DefaultValue = 2.0, MinValue = 0.05, MaxValue = 2.0)]
         public double RiskPercent { get; set; }
-
-        [Parameter("US 500 Risk (%)", Group = "Risk Management", DefaultValue = 3.0, MinValue = 0.05, MaxValue = 5.0)]
-        public double Us500RiskPercent { get; set; }
 
         [Parameter("Risk-to-Reward Ratio (1:X)", Group = "Risk Management", DefaultValue = 3.0, MinValue = 1.0)]
         public double RiskRewardRatio { get; set; }
@@ -312,25 +311,35 @@ namespace cAlgo.Robots
             double totalRiskPips = (entryPrice - stopLossPrice) / Symbol.PipSize;
             double takeProfitPrice = entryPrice + (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
 
-            // Balance (not Equity) is used so the risked amount is based on closed P&L only,
-            // not inflated or deflated by whatever's currently floating on open positions -
-            // keeps sizing standardized and comparable while testing. US 500 uses its own
-            // higher rate (see IsUS500) since the flat rate can't clear its minimum size.
-            double underlyingRisk = IsUS500 ? Us500RiskPercent : RiskPercent;
-            double cashRisk = Account.Balance * (underlyingRisk / 100.0);
-
-            // Check the RAW risk-calculated volume against the broker's min/max BEFORE
-            // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
-            // minimum tradable size rather than producing something below it, so checking
-            // the normalized value here would silently oversize the trade instead of
-            // skipping it as intended.
-            double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
-            if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
+            // US 500's real margin cost (~330/unit on this account) is too large relative to
+            // balance for risk-based sizing to ever work reliably - a tight stop still computes
+            // a multi-unit position that blows the margin budget. It always trades the broker's
+            // minimum size instead; every other symbol keeps risk-based sizing as before.
+            double volumeUnits;
+            if (IsUS500)
             {
-                Print($"[REJECT] {SymbolName} Demand - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
-                return;
+                volumeUnits = Symbol.VolumeInUnitsMin;
             }
-            double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
+            else
+            {
+                // Balance (not Equity) is used so the risked amount is based on closed P&L only,
+                // not inflated or deflated by whatever's currently floating on open positions -
+                // keeps sizing standardized and comparable while testing.
+                double cashRisk = Account.Balance * (RiskPercent / 100.0);
+
+                // Check the RAW risk-calculated volume against the broker's min/max BEFORE
+                // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
+                // minimum tradable size rather than producing something below it, so checking
+                // the normalized value here would silently oversize the trade instead of
+                // skipping it as intended.
+                double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
+                if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
+                {
+                    Print($"[REJECT] {SymbolName} Demand - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+                    return;
+                }
+                volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
+            }
 
             // Check available margin BEFORE placing. Without this, an order the account can't
             // actually afford still gets sent and briefly accepted by the broker, only to be
@@ -462,25 +471,35 @@ namespace cAlgo.Robots
             double totalRiskPips = (stopLossPrice - entryPrice) / Symbol.PipSize;
             double takeProfitPrice = entryPrice - (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
 
-            // Balance (not Equity) is used so the risked amount is based on closed P&L only,
-            // not inflated or deflated by whatever's currently floating on open positions -
-            // keeps sizing standardized and comparable while testing. US 500 uses its own
-            // higher rate (see IsUS500) since the flat rate can't clear its minimum size.
-            double underlyingRisk = IsUS500 ? Us500RiskPercent : RiskPercent;
-            double cashRisk = Account.Balance * (underlyingRisk / 100.0);
-
-            // Check the RAW risk-calculated volume against the broker's min/max BEFORE
-            // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
-            // minimum tradable size rather than producing something below it, so checking
-            // the normalized value here would silently oversize the trade instead of
-            // skipping it as intended.
-            double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
-            if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
+            // US 500's real margin cost (~330/unit on this account) is too large relative to
+            // balance for risk-based sizing to ever work reliably - a tight stop still computes
+            // a multi-unit position that blows the margin budget. It always trades the broker's
+            // minimum size instead; every other symbol keeps risk-based sizing as before.
+            double volumeUnits;
+            if (IsUS500)
             {
-                Print($"[REJECT] {SymbolName} Supply - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
-                return;
+                volumeUnits = Symbol.VolumeInUnitsMin;
             }
-            double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
+            else
+            {
+                // Balance (not Equity) is used so the risked amount is based on closed P&L only,
+                // not inflated or deflated by whatever's currently floating on open positions -
+                // keeps sizing standardized and comparable while testing.
+                double cashRisk = Account.Balance * (RiskPercent / 100.0);
+
+                // Check the RAW risk-calculated volume against the broker's min/max BEFORE
+                // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
+                // minimum tradable size rather than producing something below it, so checking
+                // the normalized value here would silently oversize the trade instead of
+                // skipping it as intended.
+                double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
+                if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
+                {
+                    Print($"[REJECT] {SymbolName} Supply - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+                    return;
+                }
+                volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
+            }
 
             // Check available margin BEFORE placing. Without this, an order the account can't
             // actually afford still gets sent and briefly accepted by the broker, only to be
