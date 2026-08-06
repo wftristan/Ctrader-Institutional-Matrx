@@ -12,7 +12,7 @@ namespace cAlgo.Robots
     {
         // 1. Risk Configuration - standardized flat across every instrument, so results are
         // comparable like-for-like rather than scaled per-symbol.
-        [Parameter("Account Risk (%)", Group = "Risk Management", DefaultValue = 2.0, MinValue = 0.05, MaxValue = 2.0)]
+        [Parameter("Account Risk (%)", Group = "Risk Management", DefaultValue = 1.0, MinValue = 0.05, MaxValue = 2.0)]
         public double RiskPercent { get; set; }
 
         [Parameter("Risk-to-Reward Ratio (1:X)", Group = "Risk Management", DefaultValue = 3.0, MinValue = 1.0)]
