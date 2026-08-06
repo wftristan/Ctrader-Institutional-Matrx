@@ -337,7 +337,7 @@ namespace cAlgo.Robots
                 return;
             }
 
-            Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score}");
+            Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
             string zoneId = "Demand_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Green);
             box.IsFilled = true;
@@ -487,7 +487,7 @@ namespace cAlgo.Robots
                 return;
             }
 
-            Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score}");
+            Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
             string zoneId = "Supply_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Red);
             box.IsFilled = true;
