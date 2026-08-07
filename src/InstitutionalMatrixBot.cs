@@ -11,9 +11,14 @@ namespace cAlgo.Robots
     public class InstitutionalMatrixBot : Robot
     {
         // 1. Risk Configuration - standardized flat across every instrument, so results are
-        // comparable like-for-like rather than scaled per-symbol.
+        // comparable like-for-like rather than scaled per-symbol. US 500 is the one deliberate
+        // exception: its high PipValue means the same risk % produces far larger notional/margin
+        // exposure per trade than the other four, so it runs at its own, lower rate.
         [Parameter("Account Risk (%)", Group = "Risk Management", DefaultValue = 1.0, MinValue = 0.05, MaxValue = 2.0)]
         public double RiskPercent { get; set; }
+
+        [Parameter("US 500 Risk (%)", Group = "Risk Management", DefaultValue = 0.5, MinValue = 0.05, MaxValue = 2.0)]
+        public double Us500RiskPercent { get; set; }
 
         [Parameter("Risk-to-Reward Ratio (1:X)", Group = "Risk Management", DefaultValue = 3.0, MinValue = 1.0)]
         public double RiskRewardRatio { get; set; }
@@ -50,6 +55,7 @@ namespace cAlgo.Robots
         private readonly Dictionary<int, int> _trailStage = new Dictionary<int, int>();
 
         private bool IsCommodity => SymbolName.Contains("XBR") || SymbolName.Contains("BRENT") || SymbolName.Contains("XAU") || SymbolName.Contains("GOLD");
+        private bool IsUS500 => SymbolName.Contains("US 500") || SymbolName.Contains("US500") || SymbolName.Contains("GSPC") || SymbolName.Contains("S&P");
 
         protected override void OnStart()
         {
@@ -306,11 +312,11 @@ namespace cAlgo.Robots
             double takeProfitPrice = entryPrice + (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
 
             // Balance (not Equity) is used so the risked amount is based on closed P&L only,
-            // not inflated or deflated by whatever's currently floating on open positions -
-            // keeps sizing standardized and comparable across all five symbols, including
-            // US 500 - its margin/floor issues were specific to the old, much smaller account
-            // balance and no longer apply now that the account has real headroom.
-            double cashRisk = Account.Balance * (RiskPercent / 100.0);
+            // not inflated or deflated by whatever's currently floating on open positions.
+            // US 500 uses its own lower rate (see IsUS500) since its high PipValue turns the
+            // same risk % into disproportionately large notional/margin exposure.
+            double underlyingRisk = IsUS500 ? Us500RiskPercent : RiskPercent;
+            double cashRisk = Account.Balance * (underlyingRisk / 100.0);
 
             // Check the RAW risk-calculated volume against the broker's min/max BEFORE
             // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
@@ -320,7 +326,7 @@ namespace cAlgo.Robots
             double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
             if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
             {
-                Print($"[REJECT] {SymbolName} Demand - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+                Print($"[REJECT] {SymbolName} Demand - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
                 return;
             }
             double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
@@ -337,7 +343,7 @@ namespace cAlgo.Robots
                 return;
             }
 
-            Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+            Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
             string zoneId = "Demand_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Green);
             box.IsFilled = true;
@@ -456,11 +462,11 @@ namespace cAlgo.Robots
             double takeProfitPrice = entryPrice - (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
 
             // Balance (not Equity) is used so the risked amount is based on closed P&L only,
-            // not inflated or deflated by whatever's currently floating on open positions -
-            // keeps sizing standardized and comparable across all five symbols, including
-            // US 500 - its margin/floor issues were specific to the old, much smaller account
-            // balance and no longer apply now that the account has real headroom.
-            double cashRisk = Account.Balance * (RiskPercent / 100.0);
+            // not inflated or deflated by whatever's currently floating on open positions.
+            // US 500 uses its own lower rate (see IsUS500) since its high PipValue turns the
+            // same risk % into disproportionately large notional/margin exposure.
+            double underlyingRisk = IsUS500 ? Us500RiskPercent : RiskPercent;
+            double cashRisk = Account.Balance * (underlyingRisk / 100.0);
 
             // Check the RAW risk-calculated volume against the broker's min/max BEFORE
             // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
@@ -470,7 +476,7 @@ namespace cAlgo.Robots
             double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
             if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
             {
-                Print($"[REJECT] {SymbolName} Supply - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+                Print($"[REJECT] {SymbolName} Supply - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
                 return;
             }
             double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
@@ -487,7 +493,7 @@ namespace cAlgo.Robots
                 return;
             }
 
-            Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+            Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
             string zoneId = "Supply_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Red);
             box.IsFilled = true;
