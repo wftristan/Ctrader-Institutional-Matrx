@@ -10,15 +10,25 @@ namespace cAlgo.Robots
     [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
     public class InstitutionalMatrixBot : Robot
     {
-        // 1. Risk Configuration - standardized flat across every instrument, so results are
-        // comparable like-for-like rather than scaled per-symbol. US 500 is the one deliberate
-        // exception: its high PipValue means the same risk % produces far larger notional/margin
-        // exposure per trade than the other four, so it runs at its own, lower rate.
-        [Parameter("Account Risk (%)", Group = "Risk Management", DefaultValue = 1.0, MinValue = 0.05, MaxValue = 2.0)]
+        // 1. Risk Configuration - a single flat per-trade risk applied identically across every
+        // instrument. Kept deliberately low (0.25% default) because up to 5 of these run at once
+        // against one shared account balance, so per-trade risk is really "risk per trade slot",
+        // not the account's total daily exposure - see the FTMO-style guards below for that.
+        [Parameter("Account Risk (%)", Group = "Risk Management", DefaultValue = 0.25, MinValue = 0.05, MaxValue = 2.0)]
         public double RiskPercent { get; set; }
 
-        [Parameter("US 500 Risk (%)", Group = "Risk Management", DefaultValue = 0.5, MinValue = 0.05, MaxValue = 2.0)]
-        public double Us500RiskPercent { get; set; }
+        // 1b. FTMO-style challenge guards. Both are evaluated off Account.Balance (closed P&L),
+        // not Equity, and both trigger an immediate flatten of THIS instance's symbol - with all
+        // 5 instances running the same logic against the same shared account balance, a breach
+        // detected on one gets acted on by all of them within about one tick of each other.
+        // Daily resets on a new broker-server day and only blocks new entries for the rest of
+        // that day; overall is measured from the account's peak balance and halts permanently
+        // once tripped (requires restarting the bot to clear).
+        [Parameter("Daily Loss Halt (%)", Group = "Risk Management", DefaultValue = 1.0, MinValue = 0.1, MaxValue = 5.0)]
+        public double DailyLossLimitPercent { get; set; }
+
+        [Parameter("Overall Loss Halt (%)", Group = "Risk Management", DefaultValue = 8.0, MinValue = 1.0, MaxValue = 10.0)]
+        public double OverallLossLimitPercent { get; set; }
 
         [Parameter("Risk-to-Reward Ratio (1:X)", Group = "Risk Management", DefaultValue = 3.0, MinValue = 1.0)]
         public double RiskRewardRatio { get; set; }
@@ -54,8 +64,15 @@ namespace cAlgo.Robots
         private readonly Dictionary<int, double> _originalRiskDistance = new Dictionary<int, double>();
         private readonly Dictionary<int, int> _trailStage = new Dictionary<int, int>();
 
+        // FTMO-style guard state. Tracked per-instance in memory (not persisted), so it resets
+        // on a bot restart - which is also the only way to clear a tripped overall halt.
+        private DateTime _currentTradingDay = DateTime.MinValue;
+        private double _dayStartBalance;
+        private bool _dailyHalted;
+        private double _peakBalance;
+        private bool _overallHalted;
+
         private bool IsCommodity => SymbolName.Contains("XBR") || SymbolName.Contains("BRENT") || SymbolName.Contains("XAU") || SymbolName.Contains("GOLD");
-        private bool IsUS500 => SymbolName.Contains("US 500") || SymbolName.Contains("US500") || SymbolName.Contains("GSPC") || SymbolName.Contains("S&P");
 
         protected override void OnStart()
         {
@@ -65,7 +82,11 @@ namespace cAlgo.Robots
             _itfBars = MarketData.GetBars(itfTimeFrame);
             _itfEma = Indicators.ExponentialMovingAverage(_itfBars.ClosePrices, 20);
 
-            Print($"Advanced Multi-Filter Matrix Engine V2.3 Online. ITF={itfTimeFrame}");
+            _currentTradingDay = Server.Time.Date;
+            _dayStartBalance = Account.Balance;
+            _peakBalance = Account.Balance;
+
+            Print($"Advanced Multi-Filter Matrix Engine V2.4 Online. ITF={itfTimeFrame}");
 
             // One-off dump of this symbol's real sizing constraints. MinVolumeCashPerPip is the
             // $ risk incurred per pip of stop distance when trading the broker's smallest tradable
@@ -73,6 +94,43 @@ namespace cAlgo.Robots
             // out a normalized risk% per market that neither over-risks nor stalls out on rejects.
             double minVolumeCashPerPip = Symbol.VolumeInUnitsMin * Symbol.PipValue;
             Print($"[SYMBOL INFO] {SymbolName} VolumeInUnitsMin={Symbol.VolumeInUnitsMin} VolumeInUnitsMax={Symbol.VolumeInUnitsMax} VolumeInUnitsStep={Symbol.VolumeInUnitsStep} PipValue={Symbol.PipValue:F6} PipSize={Symbol.PipSize} MinVolumeCashPerPip={minVolumeCashPerPip:F4}");
+        }
+
+        // Re-evaluated on every tick (far more often than OnBar), so a breach gets acted on
+        // within roughly one tick rather than waiting for the next bar close. Daily rolls over
+        // on a new broker-server calendar day; overall is a one-way trip once tripped.
+        private void UpdateRiskGuards()
+        {
+            if (_overallHalted) return;
+
+            if (Server.Time.Date != _currentTradingDay)
+            {
+                _currentTradingDay = Server.Time.Date;
+                _dayStartBalance = Account.Balance;
+                _dailyHalted = false;
+            }
+
+            if (Account.Balance > _peakBalance) _peakBalance = Account.Balance;
+
+            double overallDrawdownPct = (_peakBalance - Account.Balance) / _peakBalance * 100.0;
+            if (overallDrawdownPct >= OverallLossLimitPercent)
+            {
+                _overallHalted = true;
+                Print($"[HALT] {SymbolName} OVERALL loss limit breached: {overallDrawdownPct:F2}% down from peak balance {_peakBalance:F2} (current {Account.Balance:F2}). Flattening and halting permanently - restart the bot to clear.");
+                LiquidateEntireProgram();
+                return;
+            }
+
+            if (!_dailyHalted)
+            {
+                double dailyLossPct = (_dayStartBalance - Account.Balance) / _dayStartBalance * 100.0;
+                if (dailyLossPct >= DailyLossLimitPercent)
+                {
+                    _dailyHalted = true;
+                    Print($"[HALT] {SymbolName} DAILY loss limit breached: {dailyLossPct:F2}% down from day-start balance {_dayStartBalance:F2} (current {Account.Balance:F2}). Flattening and blocking new entries until the next trading day.");
+                    LiquidateEntireProgram();
+                }
+            }
         }
 
         // Intermediate Timeframe is one tier above the chart this instance is running on:
@@ -88,6 +146,7 @@ namespace cAlgo.Robots
         protected override void OnBar()
         {
             if (IsWeekendHalt(Server.TimeInUtc)) return;
+            if (_dailyHalted || _overallHalted) return;
             if (Bars.Count < 25) return;
             int moveOutIndex = Bars.Count - 2;
 
@@ -134,6 +193,7 @@ namespace cAlgo.Robots
             }
 
             if (IsWeekendHalt(Server.TimeInUtc)) return;
+            UpdateRiskGuards();
             ExecuteTrailingEngine();
         }
 
@@ -313,10 +373,7 @@ namespace cAlgo.Robots
 
             // Balance (not Equity) is used so the risked amount is based on closed P&L only,
             // not inflated or deflated by whatever's currently floating on open positions.
-            // US 500 uses its own lower rate (see IsUS500) since its high PipValue turns the
-            // same risk % into disproportionately large notional/margin exposure.
-            double underlyingRisk = IsUS500 ? Us500RiskPercent : RiskPercent;
-            double cashRisk = Account.Balance * (underlyingRisk / 100.0);
+            double cashRisk = Account.Balance * (RiskPercent / 100.0);
 
             // Check the RAW risk-calculated volume against the broker's min/max BEFORE
             // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
@@ -326,7 +383,7 @@ namespace cAlgo.Robots
             double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
             if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
             {
-                Print($"[REJECT] {SymbolName} Demand - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+                Print($"[REJECT] {SymbolName} Demand - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
                 return;
             }
             double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
@@ -343,7 +400,7 @@ namespace cAlgo.Robots
                 return;
             }
 
-            Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+            Print($"[ORDER PLACED] {SymbolName} Demand entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
             string zoneId = "Demand_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Green);
             box.IsFilled = true;
@@ -463,10 +520,7 @@ namespace cAlgo.Robots
 
             // Balance (not Equity) is used so the risked amount is based on closed P&L only,
             // not inflated or deflated by whatever's currently floating on open positions.
-            // US 500 uses its own lower rate (see IsUS500) since its high PipValue turns the
-            // same risk % into disproportionately large notional/margin exposure.
-            double underlyingRisk = IsUS500 ? Us500RiskPercent : RiskPercent;
-            double cashRisk = Account.Balance * (underlyingRisk / 100.0);
+            double cashRisk = Account.Balance * (RiskPercent / 100.0);
 
             // Check the RAW risk-calculated volume against the broker's min/max BEFORE
             // normalizing. NormalizeVolumeInUnits rounds a too-small volume UP to the
@@ -476,7 +530,7 @@ namespace cAlgo.Robots
             double rawVolumeUnits = cashRisk / (totalRiskPips * Symbol.PipValue);
             if (rawVolumeUnits < Symbol.VolumeInUnitsMin || rawVolumeUnits > Symbol.VolumeInUnitsMax)
             {
-                Print($"[REJECT] {SymbolName} Supply - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+                Print($"[REJECT] {SymbolName} Supply - risk-calculated volume {rawVolumeUnits} out of range [{Symbol.VolumeInUnitsMin}, {Symbol.VolumeInUnitsMax}] (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
                 return;
             }
             double volumeUnits = Symbol.NormalizeVolumeInUnits(rawVolumeUnits);
@@ -493,7 +547,7 @@ namespace cAlgo.Robots
                 return;
             }
 
-            Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={underlyingRisk}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
+            Print($"[ORDER PLACED] {SymbolName} Supply entry={entryPrice:F5} SL={stopLossPrice:F5} TP={takeProfitPrice:F5} volume={volumeUnits} score={score} (RiskPercent={RiskPercent}, balance={Account.Balance:F2}, cashRisk={cashRisk:F4}, stopPips={totalRiskPips:F2})");
             string zoneId = "Supply_Block_" + firstBase;
             var box = Chart.DrawRectangle(zoneId, firstBase, proximalLine, Bars.Count + 24, distalLine, Color.Red);
             box.IsFilled = true;
