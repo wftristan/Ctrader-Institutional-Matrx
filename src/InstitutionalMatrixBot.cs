@@ -30,6 +30,12 @@ namespace cAlgo.Robots
         [Parameter("Overall Loss Halt (%)", Group = "Risk Management", DefaultValue = 8.0, MinValue = 1.0, MaxValue = 10.0)]
         public double OverallLossLimitPercent { get; set; }
 
+        // Symmetric with the daily loss halt but not a flatten - a strong day's already-open
+        // trades are left to hit their own stop or take profit; only new entries are blocked
+        // for the rest of the day. Guards against overtrading/giving back gains after a good day.
+        [Parameter("Daily Profit Target (%)", Group = "Risk Management", DefaultValue = 1.0, MinValue = 0.1, MaxValue = 10.0)]
+        public double DailyProfitTargetPercent { get; set; }
+
         [Parameter("Risk-to-Reward Ratio (1:X)", Group = "Risk Management", DefaultValue = 3.0, MinValue = 1.0)]
         public double RiskRewardRatio { get; set; }
 
@@ -69,6 +75,7 @@ namespace cAlgo.Robots
         private DateTime _currentTradingDay = DateTime.MinValue;
         private double _dayStartBalance;
         private bool _dailyHalted;
+        private bool _dailyProfitTargetHit;
         private double _peakBalance;
         private bool _overallHalted;
 
@@ -86,7 +93,7 @@ namespace cAlgo.Robots
             _dayStartBalance = Account.Balance;
             _peakBalance = Account.Balance;
 
-            Print($"Advanced Multi-Filter Matrix Engine V2.4 Online. ITF={itfTimeFrame}");
+            Print($"Advanced Multi-Filter Matrix Engine V2.5 Online. ITF={itfTimeFrame}");
 
             // One-off dump of this symbol's real sizing constraints. MinVolumeCashPerPip is the
             // $ risk incurred per pip of stop distance when trading the broker's smallest tradable
@@ -108,6 +115,7 @@ namespace cAlgo.Robots
                 _currentTradingDay = Server.Time.Date;
                 _dayStartBalance = Account.Balance;
                 _dailyHalted = false;
+                _dailyProfitTargetHit = false;
             }
 
             if (Account.Balance > _peakBalance) _peakBalance = Account.Balance;
@@ -129,6 +137,17 @@ namespace cAlgo.Robots
                     _dailyHalted = true;
                     Print($"[HALT] {SymbolName} DAILY loss limit breached: {dailyLossPct:F2}% down from day-start balance {_dayStartBalance:F2} (current {Account.Balance:F2}). Flattening and blocking new entries until the next trading day.");
                     LiquidateEntireProgram();
+                    return;
+                }
+            }
+
+            if (!_dailyProfitTargetHit)
+            {
+                double dailyProfitPct = (Account.Balance - _dayStartBalance) / _dayStartBalance * 100.0;
+                if (dailyProfitPct >= DailyProfitTargetPercent)
+                {
+                    _dailyProfitTargetHit = true;
+                    Print($"[HALT] {SymbolName} DAILY profit target reached: {dailyProfitPct:F2}% up from day-start balance {_dayStartBalance:F2} (current {Account.Balance:F2}). Blocking new entries until the next trading day - open positions still run to their own stop/target.");
                 }
             }
         }
@@ -146,7 +165,7 @@ namespace cAlgo.Robots
         protected override void OnBar()
         {
             if (IsWeekendHalt(Server.TimeInUtc)) return;
-            if (_dailyHalted || _overallHalted) return;
+            if (_dailyHalted || _dailyProfitTargetHit || _overallHalted) return;
             if (Bars.Count < 25) return;
             int moveOutIndex = Bars.Count - 2;
 
