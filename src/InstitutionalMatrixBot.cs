@@ -93,7 +93,7 @@ namespace cAlgo.Robots
             _dayStartBalance = Account.Balance;
             _peakBalance = Account.Balance;
 
-            Print($"Advanced Multi-Filter Matrix Engine V2.5 Online. ITF={itfTimeFrame}");
+            Print($"Advanced Multi-Filter Matrix Engine V2.6 Online. ITF={itfTimeFrame}");
 
             // One-off dump of this symbol's real sizing constraints. MinVolumeCashPerPip is the
             // $ risk incurred per pip of stop distance when trading the broker's smallest tradable
@@ -174,7 +174,17 @@ namespace cAlgo.Robots
                 // StartHour/EndHour apply uniformly to every symbol so trading-window
                 // behavior is identical and comparable across all instances.
                 int candleHour = Bars.OpenTimes[moveOutIndex].Hour;
-                if (candleHour < StartHour || candleHour >= EndHour) return;
+                if (candleHour < StartHour || candleHour >= EndHour)
+                {
+                    // This only stops NEW signals from being acted on - it does nothing about
+                    // an order placed earlier in the window that hasn't filled yet. Left alone,
+                    // that resting order stays live into the closed hours and can fill overnight
+                    // in exactly the thin, gappy liquidity this filter exists to avoid. Cancel
+                    // anything still resting the moment the window closes instead.
+                    CancelPendingOrders("DemandEntry");
+                    CancelPendingOrders("SupplyEntry");
+                    return;
+                }
             }
 
             if (IsBaseCandle(moveOutIndex)) return;
