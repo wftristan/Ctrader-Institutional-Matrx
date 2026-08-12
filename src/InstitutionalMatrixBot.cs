@@ -42,6 +42,14 @@ namespace cAlgo.Robots
         [Parameter("Stop Loss Buffer (Pips)", Group = "Execution Filters", DefaultValue = 2.0, MinValue = 0.0)]
         public double SlBufferPips { get; set; }
 
+        // Fee protection: commission is charged per lot traded, so fee/cashRisk =
+        // commissionRate / (stopDistance * PipValue) - independent of RiskPercent or account
+        // size, purely a function of how tight the stop is. A very tight stop can lose a large
+        // share of its intended risk to commission alone before price ever moves against it.
+        // Set to 0 to disable. Tune per what the [REJECT] logs show being filtered out.
+        [Parameter("Minimum Stop Distance (Pips)", Group = "Execution Filters", DefaultValue = 5.0, MinValue = 0.0)]
+        public double MinStopDistancePips { get; set; }
+
         // 2. Time-of-day gate - separate from the Odds Enhancer score below, since it's not
         // one of the 8 scored factors in the original methodology.
         [Parameter("Filter Time of Day", Group = "Odds Enhancer: Time of Day", DefaultValue = true)]
@@ -93,7 +101,7 @@ namespace cAlgo.Robots
             _dayStartBalance = Account.Balance;
             _peakBalance = Account.Balance;
 
-            Print($"Advanced Multi-Filter Matrix Engine V2.7 Online. ITF={itfTimeFrame}");
+            Print($"Advanced Multi-Filter Matrix Engine V2.8 Online. ITF={itfTimeFrame}");
 
             // One-off dump of this symbol's real sizing constraints. MinVolumeCashPerPip is the
             // $ risk incurred per pip of stop distance when trading the broker's smallest tradable
@@ -404,6 +412,15 @@ namespace cAlgo.Robots
             double totalRiskPips = (entryPrice - stopLossPrice) / Symbol.PipSize;
             double takeProfitPrice = entryPrice + (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
 
+            // Reject stops tighter than the fee-protection floor before doing any sizing work -
+            // a very tight stop loses a disproportionate share of its intended risk to commission
+            // regardless of RiskPercent or volume.
+            if (MinStopDistancePips > 0 && totalRiskPips < MinStopDistancePips)
+            {
+                Print($"[REJECT] {SymbolName} Demand - stop distance {totalRiskPips:F2} pips below fee-protection minimum {MinStopDistancePips}");
+                return;
+            }
+
             // Balance (not Equity) is used so the risked amount is based on closed P&L only,
             // not inflated or deflated by whatever's currently floating on open positions.
             double cashRisk = Account.Balance * (RiskPercent / 100.0);
@@ -550,6 +567,15 @@ namespace cAlgo.Robots
             double stopLossPrice = distalLine + (SlBufferPips * Symbol.PipSize);
             double totalRiskPips = (stopLossPrice - entryPrice) / Symbol.PipSize;
             double takeProfitPrice = entryPrice - (totalRiskPips * RiskRewardRatio * Symbol.PipSize);
+
+            // Reject stops tighter than the fee-protection floor before doing any sizing work -
+            // a very tight stop loses a disproportionate share of its intended risk to commission
+            // regardless of RiskPercent or volume.
+            if (MinStopDistancePips > 0 && totalRiskPips < MinStopDistancePips)
+            {
+                Print($"[REJECT] {SymbolName} Supply - stop distance {totalRiskPips:F2} pips below fee-protection minimum {MinStopDistancePips}");
+                return;
+            }
 
             // Balance (not Equity) is used so the risked amount is based on closed P&L only,
             // not inflated or deflated by whatever's currently floating on open positions.
