@@ -50,6 +50,13 @@ namespace cAlgo.Robots
         [Parameter("Minimum Stop Distance (Pips)", Group = "Execution Filters", DefaultValue = 5.0, MinValue = 0.0)]
         public double MinStopDistancePips { get; set; }
 
+        // The stage-1 trail moves the stop past exact break-even by this much, so a trade that
+        // reaches 1R and then pulls straight back closes with a small real profit instead of a
+        // scratch that nets a loss once commission is subtracted. Only applied to stage 1 - stage
+        // 2 already locks in a full +1R, well past where fees are a concern.
+        [Parameter("Break-Even Buffer (Pips)", Group = "Execution Filters", DefaultValue = 5.0, MinValue = 0.0)]
+        public double BreakEvenBufferPips { get; set; }
+
         // 2. Time-of-day gate - separate from the Odds Enhancer score below, since it's not
         // one of the 8 scored factors in the original methodology.
         [Parameter("Filter Time of Day", Group = "Odds Enhancer: Time of Day", DefaultValue = true)]
@@ -101,7 +108,7 @@ namespace cAlgo.Robots
             _dayStartBalance = Account.Balance;
             _peakBalance = Account.Balance;
 
-            Print($"Advanced Multi-Filter Matrix Engine V2.8 Online. ITF={itfTimeFrame}");
+            Print($"Advanced Multi-Filter Matrix Engine V2.9 Online. ITF={itfTimeFrame}");
 
             // One-off dump of this symbol's real sizing constraints. MinVolumeCashPerPip is the
             // $ risk incurred per pip of stop distance when trading the broker's smallest tradable
@@ -261,10 +268,11 @@ namespace cAlgo.Robots
             }
         }
 
-        // Two-stage trail: at 1R profit, move the stop to breakeven (as before); at 2R
-        // profit, move it again to lock in +1R, rather than leaving it parked at breakeven
-        // for the remainder of the trade. The take profit target is never changed - this
-        // only protects more of a favorable move that stalls before reaching the full target.
+        // Two-stage trail: at 1R profit, move the stop to break-even plus a small buffer (see
+        // BreakEvenBufferPips); at 2R profit, move it again to lock in +1R, rather than leaving
+        // it parked at stage 1 for the remainder of the trade. The take profit target is never
+        // changed - this only protects more of a favorable move that stalls before reaching the
+        // full target.
         private void ExecuteTrailingEngine()
         {
             var activePositions = Positions.Where(p => p.SymbolName == SymbolName && (p.Label == "DemandEntry" || p.Label == "SupplyEntry")).ToArray();
@@ -289,9 +297,12 @@ namespace cAlgo.Robots
 
                 if (stage < 1 && favorableMove >= oneR)
                 {
-                    ModifyPosition(position, position.EntryPrice, position.TakeProfit, ProtectionType.Absolute);
+                    double breakEvenPrice = isBuy
+                        ? position.EntryPrice + (BreakEvenBufferPips * Symbol.PipSize)
+                        : position.EntryPrice - (BreakEvenBufferPips * Symbol.PipSize);
+                    ModifyPosition(position, breakEvenPrice, position.TakeProfit, ProtectionType.Absolute);
                     _trailStage[position.Id] = 1;
-                    Print($"[TRAIL] {SymbolName} stage 1: stop moved to break-even at {favorableMove / oneR:F2}R.");
+                    Print($"[TRAIL] {SymbolName} stage 1: stop moved to break-even+{BreakEvenBufferPips} pips at {favorableMove / oneR:F2}R.");
                 }
                 else if (stage < 2 && favorableMove >= oneR * 2.0)
                 {
