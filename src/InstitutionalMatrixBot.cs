@@ -57,6 +57,15 @@ namespace cAlgo.Robots
         [Parameter("Break-Even Buffer (Pips)", Group = "Execution Filters", DefaultValue = 5.0, MinValue = 0.0)]
         public double BreakEvenBufferPips { get; set; }
 
+        // Zone reaction invalidation: per supply/demand theory, a valid zone should produce a
+        // sharp, fast reaction - typically within 1-3 candles - because it's institutional
+        // limit orders getting triggered. Lingering/drifting instead of reacting is the warning
+        // sign the zone has failed. If a position goes this many closed candles since entry
+        // without ever ticking into profit, it's closed rather than left to drift for hours
+        // before eventually hitting its stop anyway. Set to 0 to disable.
+        [Parameter("Zone Reaction Invalidation Candles", Group = "Execution Filters", DefaultValue = 3, MinValue = 0, MaxValue = 20)]
+        public int ZoneReactionCandles { get; set; }
+
         // 2. Time-of-day gate - separate from the Odds Enhancer score below, since it's not
         // one of the 8 scored factors in the original methodology.
         [Parameter("Filter Time of Day", Group = "Odds Enhancer: Time of Day", DefaultValue = true)]
@@ -85,6 +94,13 @@ namespace cAlgo.Robots
         private readonly Dictionary<int, double> _originalRiskDistance = new Dictionary<int, double>();
         private readonly Dictionary<int, int> _trailStage = new Dictionary<int, int>();
 
+        // Zone reaction invalidation state, keyed by Position.Id alongside the trail state
+        // above. _entryBarIndex is the bar index in effect when the position was first seen
+        // (a close enough proxy for the fill bar); _everProfitable latches true the first time
+        // the position's running price P&L goes positive and never resets.
+        private readonly Dictionary<int, int> _entryBarIndex = new Dictionary<int, int>();
+        private readonly Dictionary<int, bool> _everProfitable = new Dictionary<int, bool>();
+
         // FTMO-style guard state. Tracked per-instance in memory (not persisted), so it resets
         // on a bot restart - which is also the only way to clear a tripped overall halt.
         private DateTime _currentTradingDay = DateTime.MinValue;
@@ -108,7 +124,7 @@ namespace cAlgo.Robots
             _dayStartBalance = Account.Balance;
             _peakBalance = Account.Balance;
 
-            Print($"Advanced Multi-Filter Matrix Engine V2.9 Online. ITF={itfTimeFrame}");
+            Print($"Advanced Multi-Filter Matrix Engine V3.0 Online. ITF={itfTimeFrame}");
 
             // One-off dump of this symbol's real sizing constraints. MinVolumeCashPerPip is the
             // $ risk incurred per pip of stop distance when trading the broker's smallest tradable
@@ -180,6 +196,7 @@ namespace cAlgo.Robots
         protected override void OnBar()
         {
             if (IsWeekendHalt(Server.TimeInUtc)) return;
+            ExecuteZoneReactionGuard();
             if (_dailyHalted || _dailyProfitTargetHit || _overallHalted) return;
             if (Bars.Count < 25) return;
             int moveOutIndex = Bars.Count - 2;
@@ -285,15 +302,18 @@ namespace cAlgo.Robots
                 {
                     _originalRiskDistance[position.Id] = Math.Abs(position.EntryPrice - position.StopLoss.Value);
                     _trailStage[position.Id] = 0;
+                    _entryBarIndex[position.Id] = Bars.Count - 1;
+                    _everProfitable[position.Id] = false;
                 }
-
-                double oneR = _originalRiskDistance[position.Id];
-                int stage = _trailStage[position.Id];
-                if (stage >= 2 || oneR <= 0) continue;
 
                 bool isBuy = position.TradeType == TradeType.Buy;
                 double currentPrice = isBuy ? Symbol.Bid : Symbol.Ask;
                 double favorableMove = isBuy ? currentPrice - position.EntryPrice : position.EntryPrice - currentPrice;
+                if (favorableMove > 0) _everProfitable[position.Id] = true;
+
+                double oneR = _originalRiskDistance[position.Id];
+                int stage = _trailStage[position.Id];
+                if (stage >= 2 || oneR <= 0) continue;
 
                 if (stage < 1 && favorableMove >= oneR)
                 {
@@ -310,6 +330,32 @@ namespace cAlgo.Robots
                     ModifyPosition(position, lockedInPrice, position.TakeProfit, ProtectionType.Absolute);
                     _trailStage[position.Id] = 2;
                     Print($"[TRAIL] {SymbolName} stage 2: stop moved to +1R at {favorableMove / oneR:F2}R.");
+                }
+            }
+        }
+
+        // Zone reaction invalidation: checked once per closed candle (matching the theory's own
+        // "1 to 3 candles" framing, and naturally normalized across symbols running different
+        // chart timeframes). A position that has gone ZoneReactionCandles candles since entry
+        // without ever ticking into profit means the zone never produced the sharp reaction a
+        // valid one should have - close it now rather than let it drift for hours toward its
+        // stop anyway.
+        private void ExecuteZoneReactionGuard()
+        {
+            if (ZoneReactionCandles <= 0) return;
+
+            var activePositions = Positions.Where(p => p.SymbolName == SymbolName && (p.Label == "DemandEntry" || p.Label == "SupplyEntry")).ToArray();
+
+            foreach (var position in activePositions)
+            {
+                if (!_entryBarIndex.ContainsKey(position.Id)) continue;
+                if (_everProfitable.TryGetValue(position.Id, out bool everProfitable) && everProfitable) continue;
+
+                int candlesSinceEntry = (Bars.Count - 1) - _entryBarIndex[position.Id];
+                if (candlesSinceEntry >= ZoneReactionCandles)
+                {
+                    Print($"[INVALIDATE] {SymbolName} position {position.Id} never went positive after {candlesSinceEntry} candles since entry - zone reaction invalidation, closing.");
+                    ClosePosition(position);
                 }
             }
         }
