@@ -124,7 +124,7 @@ namespace cAlgo.Robots
             _dayStartBalance = Account.Balance;
             _peakBalance = Account.Balance;
 
-            Print($"Advanced Multi-Filter Matrix Engine V3.0 Online. ITF={itfTimeFrame}");
+            Print($"Advanced Multi-Filter Matrix Engine V3.1 Online. ITF={itfTimeFrame}");
 
             // One-off dump of this symbol's real sizing constraints. MinVolumeCashPerPip is the
             // $ risk incurred per pip of stop distance when trading the broker's smallest tradable
@@ -363,7 +363,11 @@ namespace cAlgo.Robots
         private void ProcessDemandZone(int firstBase, int lastBase, int moveOut, int baseCount)
         {
             double proximalLine = baseCount == 1 ? Bars.HighPrices[lastBase] : GetMaxBodyTop(firstBase, lastBase);
-            double distalLine = GetMinLow(firstBase, lastBase);
+            // Distal line extends one candle before the base to catch the leg-in wick - the base
+            // candles alone can understate the true structure's extreme, leaving the stop sitting
+            // inside the formation rather than beyond it (vulnerable to routine noise/stop hunts).
+            int legInStart = Math.Max(0, firstBase - 1);
+            double distalLine = GetMinLow(legInStart, lastBase);
             double baseHeight = proximalLine - distalLine;
             double moveOutRange = Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut];
 
@@ -519,7 +523,11 @@ namespace cAlgo.Robots
         private void ProcessSupplyZone(int firstBase, int lastBase, int moveOut, int baseCount)
         {
             double proximalLine = baseCount == 1 ? Bars.LowPrices[lastBase] : GetMinBodyBottom(firstBase, lastBase);
-            double distalLine = GetMaxHigh(firstBase, lastBase);
+            // Distal line extends one candle before the base to catch the leg-in wick - the base
+            // candles alone can understate the true structure's extreme, leaving the stop sitting
+            // inside the formation rather than beyond it (vulnerable to routine noise/stop hunts).
+            int legInStart = Math.Max(0, firstBase - 1);
+            double distalLine = GetMaxHigh(legInStart, lastBase);
             double baseHeight = distalLine - proximalLine;
             double moveOutRange = Bars.HighPrices[moveOut] - Bars.LowPrices[moveOut];
 
