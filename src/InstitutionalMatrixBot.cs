@@ -95,11 +95,9 @@ namespace cAlgo.Robots
         private readonly Dictionary<int, int> _trailStage = new Dictionary<int, int>();
 
         // Zone reaction invalidation state, keyed by Position.Id alongside the trail state
-        // above. _entryBarIndex is the bar index in effect when the position was first seen
-        // (a close enough proxy for the fill bar); _everProfitable latches true the first time
-        // the position's running price P&L goes positive and never resets.
+        // above. The bar index in effect when the position was first seen (a close enough
+        // proxy for the fill bar) - used to count closed candles since entry.
         private readonly Dictionary<int, int> _entryBarIndex = new Dictionary<int, int>();
-        private readonly Dictionary<int, bool> _everProfitable = new Dictionary<int, bool>();
 
         // FTMO-style guard state. Tracked per-instance in memory (not persisted), so it resets
         // on a bot restart - which is also the only way to clear a tripped overall halt.
@@ -124,7 +122,7 @@ namespace cAlgo.Robots
             _dayStartBalance = Account.Balance;
             _peakBalance = Account.Balance;
 
-            Print($"Advanced Multi-Filter Matrix Engine V3.1 Online. ITF={itfTimeFrame}");
+            Print($"Advanced Multi-Filter Matrix Engine V3.2 Online. ITF={itfTimeFrame}");
 
             // One-off dump of this symbol's real sizing constraints. MinVolumeCashPerPip is the
             // $ risk incurred per pip of stop distance when trading the broker's smallest tradable
@@ -303,13 +301,11 @@ namespace cAlgo.Robots
                     _originalRiskDistance[position.Id] = Math.Abs(position.EntryPrice - position.StopLoss.Value);
                     _trailStage[position.Id] = 0;
                     _entryBarIndex[position.Id] = Bars.Count - 1;
-                    _everProfitable[position.Id] = false;
                 }
 
                 bool isBuy = position.TradeType == TradeType.Buy;
                 double currentPrice = isBuy ? Symbol.Bid : Symbol.Ask;
                 double favorableMove = isBuy ? currentPrice - position.EntryPrice : position.EntryPrice - currentPrice;
-                if (favorableMove > 0) _everProfitable[position.Id] = true;
 
                 double oneR = _originalRiskDistance[position.Id];
                 int stage = _trailStage[position.Id];
@@ -336,10 +332,12 @@ namespace cAlgo.Robots
 
         // Zone reaction invalidation: checked once per closed candle (matching the theory's own
         // "1 to 3 candles" framing, and naturally normalized across symbols running different
-        // chart timeframes). A position that has gone ZoneReactionCandles candles since entry
-        // without ever ticking into profit means the zone never produced the sharp reaction a
+        // chart timeframes). A position that is STILL not in profit once ZoneReactionCandles
+        // candles have passed since entry means the zone never produced the sharp reaction a
         // valid one should have - close it now rather than let it drift for hours toward its
-        // stop anyway.
+        // stop anyway. Checked at the current price, not "was it ever profitable" - a single
+        // early tick into profit followed by an immediate reversal is a fakeout, not a genuine
+        // reaction, and shouldn't permanently exempt the position from this guard.
         private void ExecuteZoneReactionGuard()
         {
             if (ZoneReactionCandles <= 0) return;
@@ -349,12 +347,16 @@ namespace cAlgo.Robots
             foreach (var position in activePositions)
             {
                 if (!_entryBarIndex.ContainsKey(position.Id)) continue;
-                if (_everProfitable.TryGetValue(position.Id, out bool everProfitable) && everProfitable) continue;
 
                 int candlesSinceEntry = (Bars.Count - 1) - _entryBarIndex[position.Id];
-                if (candlesSinceEntry >= ZoneReactionCandles)
+                if (candlesSinceEntry < ZoneReactionCandles) continue;
+
+                bool isBuy = position.TradeType == TradeType.Buy;
+                double currentPrice = isBuy ? Symbol.Bid : Symbol.Ask;
+                double favorableMove = isBuy ? currentPrice - position.EntryPrice : position.EntryPrice - currentPrice;
+                if (favorableMove <= 0)
                 {
-                    Print($"[INVALIDATE] {SymbolName} position {position.Id} never went positive after {candlesSinceEntry} candles since entry - zone reaction invalidation, closing.");
+                    Print($"[INVALIDATE] {SymbolName} position {position.Id} still not profitable after {candlesSinceEntry} candles since entry - zone reaction invalidation, closing.");
                     ClosePosition(position);
                 }
             }
